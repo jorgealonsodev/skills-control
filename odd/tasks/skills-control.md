@@ -29,7 +29,7 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T2 | S1, S6, S9, S8 | base inline + workers mxrufrz4/mxruugui; 39 tests, clippy clean | done | 7b459b7, 2e75d97 |
 | T3 | S3, S7, S8, S12(1,2,3,5,6,7,8) | workers mxrufrz4/mxruugui: adapters, engine, undo | done | 2e75d97 |
 | T4 | S2, S3, S10 | frontend done by worker mxrufrz5 (Playwright vs mock, tsc strict); src-tauri wiring pending core | partial | 1697df7 |
-| T5 | S7, S11 | inline: OpenCode, Codex, Gemini, move-folder adapters | todo | |
+| T5 | S7, S8, S11 | workers mxruzneg/mxrv1e6h: native OpenCode/Codex/Gemini; 60 non-snapshot tests green; commit after T6 (shared engine.rs) | verified | |
 | T6 | S5, S8, S12(9–12) | inline: snapshots create/diff/restore/delete | todo | |
 | T7 | S4, S10, S12(4) | inline: returned-skills warning, `.deb` + AppImage | todo | |
 
@@ -42,3 +42,5 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 - L5 (decision): context backstop reached → T1, T2/T3 core and T4 frontend delegated to parallel workers with disjoint surfaces; `docs/architecture.md` is the binding core/UI contract. Slice boundary: 7b459b7 (base, 746 lines incl. tests/doc).
 - L6 (evidence): core worker mxrufrz4 stalled (huge tool call) after writing engine/adapters without tests; resumed as mxruugui with small-file tests. UI worker: `harness` fields in Item/returned/failures accepted as id or label; core must document which.
 - L7 (decision, Phase 0): native mechanisms for Gentle Shell/Pi (exclusion), OpenCode (V2 `permissions` deny by name), Codex (`[[skills.config]] path=<SKILL.md> enabled=false`, `.system` toggleable), Gemini (direct edit `skills.disabled`), Claude plugins (`enabledPlugins`). MoveFolder for Claude skills, Qwen, Copilot, Kiro, Trae, Windsurf, Antigravity. OpenCode also reads `~/.config/opencode/skill`; Trae reads `~/.agents/skills` and `~/.trae-cn`.
+- L8 (evidence): T5 follow-ups kept as known limits: duplicate identical failures for name-based harnesses (dedupe in engine pending), no `opencode reload` call, foreign rules (OpenCode `*`/global deny, Codex entries with extra keys) shown disabled and not edited. `locked.rs` updated: Codex `.system` builtins toggleable per Phase 0.
+- L9 (evidence): real app on sandbox (xdotool + screenshots): groups, locks, plugin group, gentle-ai note, disable go-testing (Claude move + OpenCode V2 deny), notice RF-12, Deshacer restored folder; but OpenCode config kept `"permissions": []` → criterion 2 ("configuraciones como estaban") not exact; fix delegated with failure dedupe.
