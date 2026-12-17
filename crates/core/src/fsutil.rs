@@ -32,41 +32,59 @@ pub fn move_entry(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
-/// Move across file systems (A1). A failed copy removes what it had
-/// copied, so `to` (which did not exist) stays free and `from` untouched. A
-/// failed removal after a full copy leaves both and names both: nothing is
-/// lost, the user decides.
+/// Move across file systems (A1). The copy's root is created exclusively:
+/// when `to` already exists nothing was created, so nothing is removed (R1).
+/// A failed copy removes only what this run created, so `from` stays
+/// untouched. A failed removal after a full copy is [`Error::PartialMove`]:
+/// `from` may be incomplete and `to` is the full copy, which the caller
+/// records so it stays listed (RS-01).
 fn copy_then_remove(from: &Path, to: &Path) -> Result<()> {
-    if let Err(e) = copy_tree(from, to) {
-        if exists(to) {
+    let mut created = false;
+    if let Err(e) = copy_into(from, to, &mut created) {
+        if created {
             let _ = remove_tree(to);
         }
         return Err(e);
     }
-    remove_tree(from).map_err(|e| {
-        Error::Message(format!(
-            "{} se ha copiado a {}, pero no se ha podido borrar el original ({e}); quedan las dos copias",
-            from.display(),
-            to.display()
-        ))
+    remove_tree(from).map_err(|e| Error::PartialMove {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        reason: e.to_string(),
     })
 }
 
 /// Copies a tree preserving symlinks as symlinks and file permissions.
+/// Never overwrites: an existing `to` is an error.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    copy_into(from, to, &mut false)
+}
+
+/// [`copy_tree`]; sets `created` once `to` itself has been created.
+fn copy_into(from: &Path, to: &Path, created: &mut bool) -> Result<()> {
     let meta = fs::symlink_metadata(from).map_err(|e| Error::io(from, e))?;
     if meta.file_type().is_symlink() {
         let target = fs::read_link(from).map_err(|e| Error::io(from, e))?;
         std::os::unix::fs::symlink(&target, to).map_err(|e| Error::io(to, e))?;
+        *created = true;
     } else if meta.is_dir() {
         fs::create_dir(to).map_err(|e| Error::io(to, e))?;
+        *created = true;
         for entry in fs::read_dir(from).map_err(|e| Error::io(from, e))? {
             let entry = entry.map_err(|e| Error::io(from, e))?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_into(&entry.path(), &to.join(entry.file_name()), &mut false)?;
         }
         fs::set_permissions(to, meta.permissions()).map_err(|e| Error::io(to, e))?;
     } else {
-        fs::copy(from, to).map_err(|e| Error::io(from, e))?;
+        let mut src = fs::File::open(from).map_err(|e| Error::io(from, e))?;
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(meta.permissions().mode() & 0o7777)
+            .open(to)
+            .map_err(|e| Error::io(to, e))?;
+        *created = true;
+        std::io::copy(&mut src, &mut dst).map_err(|e| Error::io(to, e))?;
+        fs::set_permissions(to, meta.permissions()).map_err(|e| Error::io(to, e))?;
     }
     Ok(())
 }
@@ -288,6 +306,42 @@ mod tests {
         assert!(err.contains(&src.display().to_string()) && err.contains(&dst.display().to_string()), "{err}");
         assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "a");
         assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "a", "both kept");
+    }
+
+    #[test]
+    fn cross_device_copy_never_removes_a_destination_it_did_not_create() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a"), "a").unwrap();
+        let dst = t.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        fs::write(dst.join("keep"), "theirs").unwrap();
+        assert!(copy_then_remove(&src, &dst).is_err());
+        assert_eq!(fs::read_to_string(dst.join("keep")).unwrap(), "theirs", "pre-existing data kept");
+        assert!(src.join("a").is_file(), "source intact");
+    }
+
+    #[test]
+    fn cross_device_partial_removal_names_the_full_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a"), "a").unwrap();
+        fs::write(src.join("sub/x"), "x").unwrap();
+        fs::set_permissions(src.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(src.join("sub/probe"), "").is_ok() {
+            fs::set_permissions(src.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+            return; // running as root
+        }
+        let dst = t.path().join("dst");
+        let err = copy_then_remove(&src, &dst).unwrap_err();
+        fs::set_permissions(src.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+        let msg = err.to_string();
+        assert!(msg.contains("incompleto") && msg.contains(&dst.display().to_string()), "{msg}");
+        assert!(matches!(&err, Error::PartialMove { from, to, .. } if from == &src && to == &dst), "{err:?}");
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(dst.join("sub/x")).unwrap(), "x", "full copy");
     }
 
     #[test]

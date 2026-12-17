@@ -16,6 +16,13 @@ pub enum Error {
     Format { path: PathBuf, reason: String },
     #[error("{0}")]
     Message(String),
+    /// A move across file systems copied `from` whole to `to` but could not
+    /// remove every part of `from`: the full copy is `to` (RS-01).
+    #[error(
+        "{from} se ha copiado entero a {to}, pero no se ha podido borrar el original ({reason}); \
+         el original puede haber quedado incompleto y la copia completa está en {to}"
+    )]
+    PartialMove { from: PathBuf, to: PathBuf, reason: String },
 }
 
 impl Error {

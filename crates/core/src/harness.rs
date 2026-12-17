@@ -141,9 +141,26 @@ impl Restore {
     fn migrate(&mut self, dir: &Path, file: &Path) -> bool {
         let Some(before) = self.before.take() else { return false };
         let name = format!("{}.antes", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let sum = sha256(&before);
+        // A copy from an earlier launch whose save failed is reused, never
+        // written again (one copy, not one per launch).
+        let same = |p: &PathBuf| std::fs::read_to_string(p).is_ok_and(|t| sha256(&t) == sum);
+        let existing = std::fs::read_dir(dir).ok().and_then(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n == name || n.strip_prefix(&format!("{name}.")).is_some_and(|k| k.parse::<u32>().is_ok())
+                })
+                .map(|e| e.path())
+                .find(same)
+        });
         let write = || -> Result<PathBuf> {
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
+            if let Some(p) = existing.clone() {
+                return Ok(p);
+            }
             fsutil::create_private_dir(dir)?;
             let p = fsutil::free_path(dir, &name);
             let mut f = std::fs::OpenOptions::new()
@@ -158,7 +175,7 @@ impl Restore {
         match write() {
             Ok(p) => {
                 self.backup = Some(p);
-                self.before_sha256 = sha256(&before);
+                self.before_sha256 = sum;
                 true
             }
             Err(_) => {

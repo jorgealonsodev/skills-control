@@ -99,7 +99,10 @@ are kept (RS-04), and the undo `notice` says which file did not come back byte f
 When the add created the file there is no backup: `beforeSha256` is the SHA-256 of the empty
 text and the inverse leaves no file. A `before` text saved by older versions is moved, when
 state.json is loaded, into a `config-backups/<file>.antes` copy (0600) recorded as `backup` +
-`beforeSha256`, and state.json is saved at once: it never goes back into state.json.
+`beforeSha256`, and state.json is saved at once: it never goes back into state.json. The
+migration is best effort: if state.json cannot be written the load still succeeds with the
+migrated registry in memory, and the next launch reuses the existing `.antes[.N]` copy whose
+SHA-256 matches instead of writing another one.
 Disable + undo therefore
 leaves configs byte-identical (criterion 2). Changes saved without `created` remove only the
 entry. `ApplyReport.failures` lists each identical (harness, skill, error) once. Serialised with
@@ -109,8 +112,12 @@ file (the user's choice) and report it (RF-10). A config that is a symlink (dotf
 chained or relative) stays a link: `atomic_write` follows it and writes the real file
 atomically next to it, keeping its mode, and backs up the real file.
 
-Moving across file systems copies then removes. A failed copy removes the partial copy; a
-failed removal after a full copy keeps both and the error names both paths (A1).
+Moving across file systems copies then removes. The copy's root is created exclusively, so an
+existing destination is an error that removes nothing; a failed copy removes only what that run
+created (R1-001). A failed removal after a full copy is `Error::PartialMove { from, to }`: the
+message says the original may be incomplete and names the full copy; `Registry::keep_partial`
+records a moved record for a full copy in `disabled/`, so it stays listed and restorable
+(R4-003). Row notes are joined with a single period (R3-005).
 
 ### Conflicts (RS-03)
 
@@ -130,6 +137,11 @@ record of that skill, in a folder a checked harness reads, has both paths presen
   - `Keep::Disabled`: the installed one is moved to `disabled/<harness>/<skill>[.N]` (free
     name, no record), then the disabled copy is moved back; `notice` gives where the installed
     one went. Nothing is ever deleted.
+  - A failing step is rolled back newest first; a rollback move that also fails keeps the
+    moved record of the copy where it stayed. The failure names every place a copy now is
+    (R4-001/R3-003).
+  - Pending changes of the previous last action (a failed undo) are kept before the choice,
+    except the move the choice settles and that skill's toggle, so they stay undoable (R3-002).
 
 The UI shows one dialog per conflict ("Ya hay otra «X» en <harness>. ¿Cuál conservar?",
 "Conservar la instalada" / "Recuperar la desactivada" / "Decidir más tarde").

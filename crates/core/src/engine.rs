@@ -186,6 +186,11 @@ fn combine(states: impl IntoIterator<Item = bool>) -> Tick {
     }
 }
 
+/// Two row notes as one text, with one period between them (R3-005).
+fn join_notes(a: &str, b: &str) -> String {
+    format!("{}. {b}", a.trim_end_matches('.'))
+}
+
 fn action_label(on: bool, what: &[String]) -> String {
     let verb = if on { "Activar" } else { "Desactivar" };
     match what {
@@ -334,7 +339,7 @@ impl Engine {
             };
             if pending.iter().any(|r| r.skill == *id) {
                 note = Some(match note {
-                    Some(n) => format!("{n}. {STORED_COPY_NOTE}"),
+                    Some(n) => join_notes(&n, STORED_COPY_NOTE),
                     None => STORED_COPY_NOTE.into(),
                 });
             }
@@ -591,6 +596,7 @@ impl Engine {
                     }
                     Err(err) => {
                         ok = false;
+                        self.reg.keep_partial(&self.env, h.id(), &id, &err);
                         failures.push(Failure { harness: h.label().into(), skill: id.clone(), error: err.to_string() });
                     }
                 }
@@ -678,6 +684,7 @@ impl Engine {
                     failed.push(c.clone());
                 }
                 Err(e) => {
+                    self.reg.keep_partial(&self.env, c.harness(), &c.subject(), &e);
                     let label = h.map(|h| h.label().to_string()).unwrap_or_else(|| c.harness().to_string());
                     failures.push(Failure { harness: label, skill: change_subject(c), error: e.to_string() });
                     failed.push(c.clone());
@@ -752,14 +759,8 @@ impl Engine {
                     done.push(c);
                 }
                 Err(e) => {
-                    // Put back what was done; nothing is lost either way.
-                    for d in done.iter().rev() {
-                        let inv = d.inverse();
-                        if execute(&Ctx { env: &self.env, moved: &self.reg.moved }, &inv).is_ok() {
-                            self.reg.record(&self.env, &inv);
-                        }
-                    }
-                    let f = Failure { harness: self.label_of(harness_id), skill: skill.into(), error: e.to_string() };
+                    let error = self.roll_back(&rec, done, e);
+                    let f = Failure { harness: self.label_of(harness_id), skill: skill.into(), error };
                     return self.finish(0, vec![f]);
                 }
             }
@@ -767,11 +768,59 @@ impl Engine {
         // Either way the skill is enabled there now, by the user's choice.
         let was_disabled = self.reg.is_disabled(harness_id, skill);
         self.reg.set_disabled(harness_id, skill, false);
-        let toggles = vec![Toggled { harness: harness_id.into(), skill: skill.into(), on: true, was_disabled }];
-        self.reg.last_action = Some(LastAction { label, changes: done, toggles });
+        let mut toggles = vec![Toggled { harness: harness_id.into(), skill: skill.into(), on: true, was_disabled }];
+        // R3-002: changes of the previous action still pending (a failed
+        // undo) stay undoable, before this choice; the one it settles goes.
+        let mut changes = Vec::new();
+        if let Some(prev) = self.reg.last_action.take() {
+            let settled = |c: &Change| matches!(c, Change::Moved { from, to, .. } if *from == rec.from && *to == rec.to);
+            changes.extend(prev.changes.into_iter().filter(|c| !settled(c)));
+            let others = prev.toggles.into_iter().filter(|t| !(t.harness == harness_id && t.skill == skill));
+            toggles.splice(0..0, others);
+        }
+        changes.extend(done);
+        self.reg.last_action = Some(LastAction { label, changes, toggles });
         let mut r = self.finish(1, Vec::new());
         r.notice = format!("{NOTICE} {note}");
         r
+    }
+
+    /// Puts back what a failed conflict choice did, newest first. Nothing is
+    /// lost and nothing is left unrecorded (R4-001): a move that cannot be
+    /// put back keeps the record of the copy in the store. Returns the
+    /// error, naming every place a copy of the skill is now.
+    fn roll_back(&mut self, rec: &MovedRecord, done: Vec<Change>, e: Error) -> String {
+        self.reg.keep_partial(&self.env, &rec.harness, &rec.skill, &e);
+        let mut error = e.to_string();
+        let mut places = vec![rec.from.clone(), rec.to.clone()];
+        for d in done.iter().rev() {
+            if let Change::Moved { to, .. } = d {
+                places.push(to.clone());
+            }
+            let inv = d.inverse();
+            match execute(&Ctx { env: &self.env, moved: &self.reg.moved }, &inv) {
+                Ok(c) => self.reg.record(&self.env, &c),
+                Err(e) => {
+                    self.reg.keep_partial(&self.env, &rec.harness, &rec.skill, &e);
+                    // The moved copy stays where it is: keep it recorded.
+                    if let Change::Moved { from, to, .. } = d {
+                        if to.starts_with(self.env.disabled_dir()) && !self.reg.moved.iter().any(|m| &m.to == to) {
+                            self.reg.moved.push(MovedRecord {
+                                harness: rec.harness.clone(),
+                                skill: rec.skill.clone(),
+                                from: from.clone(),
+                                to: to.clone(),
+                            });
+                        }
+                    }
+                    error.push_str(&format!("; no se ha podido deshacer ({e})"));
+                }
+            }
+        }
+        places.sort();
+        places.dedup();
+        let found: Vec<String> = places.iter().filter(|p| fsutil::exists(p)).map(|p| self.env.tilde(p)).collect();
+        format!("{error}. No se ha perdido ninguna copia: están en {}.", found.join(", "))
     }
 
     /// "Desactivar otra vez" (RF-16): disables every returned skill again.
@@ -791,5 +840,14 @@ impl Engine {
             self.reg.set_disabled(&id, &skill, false);
         }
         self.reg.save(&self.env)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn notes_join_with_one_period() {
+        assert_eq!(super::join_notes("Uno.", "Dos."), "Uno. Dos.");
+        assert_eq!(super::join_notes("Uno", "Dos."), "Uno. Dos.");
     }
 }
