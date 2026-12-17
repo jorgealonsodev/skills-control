@@ -27,12 +27,29 @@ pub fn move_entry(from: &Path, to: &Path) -> Result<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         // Different file systems: copy, then remove the source.
-        Err(e) if e.raw_os_error() == Some(18) => {
-            copy_tree(from, to)?;
-            remove_tree(from)
-        }
+        Err(e) if e.raw_os_error() == Some(18) => copy_then_remove(from, to),
         Err(e) => Err(Error::io(from, e)),
     }
+}
+
+/// Move across file systems (A1). A failed copy removes what it had
+/// copied, so `to` (which did not exist) stays free and `from` untouched. A
+/// failed removal after a full copy leaves both and names both: nothing is
+/// lost, the user decides.
+fn copy_then_remove(from: &Path, to: &Path) -> Result<()> {
+    if let Err(e) = copy_tree(from, to) {
+        if exists(to) {
+            let _ = remove_tree(to);
+        }
+        return Err(e);
+    }
+    remove_tree(from).map_err(|e| {
+        Error::Message(format!(
+            "{} se ha copiado a {}, pero no se ha podido borrar el original ({e}); quedan las dos copias",
+            from.display(),
+            to.display()
+        ))
+    })
 }
 
 /// Copies a tree preserving symlinks as symlinks and file permissions.
@@ -77,6 +94,9 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
 /// version is kept there first, with the same permissions (RS-05, RS-06),
 /// and its path is returned.
 pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> Result<Option<PathBuf>> {
+    // A config kept in dotfiles is a link: write the real file, keep the link.
+    let real = real_path(path)?;
+    let path = real.as_path();
     // A read-only file is the user's choice: never replace it behind their back.
     if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(Error::io(path, std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
@@ -113,6 +133,22 @@ pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> R
         Error::io(path, e)
     })?;
     Ok(kept)
+}
+
+/// The file a (possibly chained, possibly relative) symlink points to; `path`
+/// itself when it is not a link. The final target need not exist.
+pub fn real_path(path: &Path) -> Result<PathBuf> {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let t = fs::read_link(&p).map_err(|e| Error::io(&p, e))?;
+                p = if t.is_absolute() { t } else { p.parent().unwrap_or(Path::new("/")).join(t) };
+            }
+            _ => return Ok(p),
+        }
+    }
+    Err(Error::io(path, std::io::Error::other("demasiados enlaces simbólicos")))
 }
 
 /// Outcome of [`edit_file`].
@@ -209,6 +245,49 @@ mod tests {
         assert_eq!(kept.as_deref(), Some(backups[0].path().as_path()));
         assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), "old");
         assert_eq!(backups[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    fn root_ignores_modes(p: &Path) -> bool {
+        fs::read(p).is_ok()
+    }
+
+    #[test]
+    fn cross_device_copy_failure_removes_the_partial_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a"), "a").unwrap();
+        fs::write(src.join("z"), "z").unwrap();
+        fs::set_permissions(src.join("z"), fs::Permissions::from_mode(0o000)).unwrap();
+        if root_ignores_modes(&src.join("z")) {
+            return;
+        }
+        let dst = t.path().join("dst");
+        assert!(copy_then_remove(&src, &dst).is_err());
+        assert!(!exists(&dst), "partial copy removed");
+        assert!(src.join("a").is_file() && exists(&src.join("z")), "source intact");
+        fs::set_permissions(src.join("z"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn cross_device_remove_failure_keeps_both_and_names_them() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a"), "a").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = src.join("probe");
+        if fs::write(&probe, "").is_ok() {
+            let _ = fs::remove_file(&probe);
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+            return; // running as root
+        }
+        let dst = t.path().join("dst");
+        let err = copy_then_remove(&src, &dst).unwrap_err().to_string();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.contains(&src.display().to_string()) && err.contains(&dst.display().to_string()), "{err}");
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "a", "both kept");
     }
 
     #[test]

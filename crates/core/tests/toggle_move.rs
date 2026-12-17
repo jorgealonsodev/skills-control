@@ -48,8 +48,11 @@ fn enabling_over_an_existing_skill_is_a_conflict_rs03() {
     // A sync reinstalls a different "a"; moving ours back must not overwrite it.
     h.skill("~/.claude/skills", "a", "Reinstalled.");
     let r = e.undo();
-    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
-    assert!(r.failures[0].error.contains("no se sobrescribe"), "{}", r.failures[0].error);
+    assert!(r.failures.is_empty(), "{:?}", r.failures);
+    assert_eq!(r.conflicts.len(), 1, "undo asks which one to keep");
+    let c = &r.conflicts[0];
+    assert_eq!((c.harness_id.as_str(), c.current.as_str()), ("claude", "~/.claude/skills/a"));
+    assert_eq!(c.disabled, "~/.local/share/skills-control/disabled/claude/a");
     assert!(h.read("~/.claude/skills/a/SKILL.md").contains("Reinstalled"));
     assert!(h.read("~/.local/share/skills-control/disabled/claude/a/SKILL.md").contains("Original"));
     assert!(r.overview.can_undo, "failed change stays undoable");

@@ -126,8 +126,46 @@ impl Restore {
         if let Some(before) = &self.before {
             return Some(before.clone());
         }
-        let text = std::fs::read_to_string(self.backup.as_ref()?).ok()?;
+        let Some(backup) = &self.backup else {
+            // The add created the file: "before" is no file at all (R3).
+            return (self.before_sha256 == sha256("")).then(String::new);
+        };
+        let text = std::fs::read_to_string(backup).ok()?;
         (sha256(&text) == self.before_sha256).then_some(text)
+    }
+
+    /// Moves a `before` text saved by older versions into a private copy in
+    /// `dir` (0600) and records it, so it survives later saves of
+    /// state.json without ever going back into it. Kept in memory if the
+    /// copy cannot be written.
+    fn migrate(&mut self, dir: &Path, file: &Path) -> bool {
+        let Some(before) = self.before.take() else { return false };
+        let name = format!("{}.antes", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let write = || -> Result<PathBuf> {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            fsutil::create_private_dir(dir)?;
+            let p = fsutil::free_path(dir, &name);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&p)
+                .map_err(|e| Error::io(&p, e))?;
+            f.write_all(before.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| Error::io(&p, e))?;
+            Ok(p)
+        };
+        match write() {
+            Ok(p) => {
+                self.backup = Some(p);
+                self.before_sha256 = sha256(&before);
+                true
+            }
+            Err(_) => {
+                self.before = Some(before);
+                false
+            }
+        }
     }
 }
 
@@ -195,13 +233,17 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Created::is_empty")]
         created: Created,
     },
+    /// Only the registry: the moved-folder record `from` → `to` is kept
+    /// (`added`) or forgotten. Nothing on disk changes (conflicts, RS-03).
+    #[serde(rename_all = "camelCase")]
+    Record { harness: String, skill: String, from: PathBuf, to: PathBuf, added: bool },
 }
 
 impl Change {
     /// What the change is about, for action labels (skill name or entry).
     pub fn subject(&self) -> String {
         match self {
-            Change::Moved { skill, .. } => skill.clone(),
+            Change::Moved { skill, .. } | Change::Record { skill, .. } => skill.clone(),
             Change::JsonArrayEntry { entry, .. } => entry.clone(),
             Change::JsonValue { path, .. } => path.last().cloned().unwrap_or_default(),
             Change::JsonArrayObject { entry, .. } => match entry.get("resource").and_then(|r| r.as_str()) {
@@ -222,7 +264,37 @@ impl Change {
             | Change::JsonArrayEntry { harness, .. }
             | Change::JsonValue { harness, .. }
             | Change::JsonArrayObject { harness, .. }
-            | Change::TomlSkillEntry { harness, .. } => harness,
+            | Change::TomlSkillEntry { harness, .. }
+            | Change::Record { harness, .. } => harness,
+        }
+    }
+
+    /// For an add whose inverse was meant to give the previous bytes back from
+    /// a backup: the file, when that is no longer possible (the file changed
+    /// since, or the backup is gone or different). Undo then only removes the
+    /// entry and says so (R4).
+    pub fn inexact_restore(&self) -> Option<PathBuf> {
+        let (file, created) = match self {
+            Change::JsonArrayEntry { file, added: true, created, .. }
+            | Change::JsonArrayObject { file, added: true, created, .. }
+            | Change::TomlSkillEntry { file, added: true, created, .. } => (file, created),
+            _ => return None,
+        };
+        let r = created.restore.as_ref()?;
+        let now = fsutil::read_optional(file).ok()?;
+        r.previous(&now).is_none().then(|| file.clone())
+    }
+
+    /// See [`Restore::migrate`]; `dir` is `config-backups`. True when a
+    /// copy was written.
+    pub fn migrate_legacy_before(&mut self, dir: &Path) -> bool {
+        match self {
+            Change::JsonArrayEntry { file, created, .. }
+            | Change::JsonArrayObject { file, created, .. }
+            | Change::TomlSkillEntry { file, created, .. } => {
+                created.restore.as_mut().is_some_and(|r| r.migrate(dir, file))
+            }
+            _ => false,
         }
     }
 
@@ -242,6 +314,7 @@ impl Change {
             Change::TomlSkillEntry { harness, file, skill_md, added, created } => {
                 Change::TomlSkillEntry { harness, file, skill_md, added: !added, created }
             }
+            Change::Record { harness, skill, from, to, added } => Change::Record { harness, skill, from, to, added: !added },
         }
     }
 }
@@ -294,6 +367,7 @@ pub fn execute(ctx: &Ctx, change: &Change) -> Result<Change> {
     let mut done = change.clone();
     match &mut done {
         Change::Moved { from, to, .. } => fsutil::move_entry(from, to)?,
+        Change::Record { .. } => {}
         Change::JsonArrayEntry { file, path, entry, added, created, .. } => {
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
             let file: &Path = file;
@@ -412,6 +486,8 @@ fn edit_config(
         // Without a backup copy there is nothing to restore from.
         rec.restore = match (rec.restore.take(), edit) {
             (Some(r), fsutil::Edit::Written { backup: Some(b) }) => Some(Restore { backup: Some(b), ..r }),
+            // The file did not exist: "before" is no file, nothing to back up.
+            (Some(r), fsutil::Edit::Written { backup: None }) if file_missing => Some(r),
             _ => None,
         };
         return Ok(rec);

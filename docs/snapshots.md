@@ -77,6 +77,11 @@ Per harness detected now, comparing stored entries by `homePath`:
    copy). Modified ones are first moved to
    `~/.local/share/skills-control/replaced/<stamp>/<harness>/<skill>` (never deleted,
    RS-01), then rewritten. Stale moved-folder records are dropped.
+   For a skill that is a link only the link itself is restored (A3): a link pointing
+   elsewhere is moved to `replaced/…/<skill>.enlace` and the stored link is created; the
+   folder a link points to is the user's (often a git checkout) and is never rewritten, even
+   if its content differs from the copy. It is rebuilt from the copy only when it is gone.
+   Such a skill may therefore still show as `modified` after a full restore.
 3. Ticks: the engine's normal enable/disable per harness mechanism, plus plugin flags.
    All tick changes are saved as one action "Restaurar la copia «name»", so Deshacer
    reverts them together. Content changes are not undoable (restore the automatic copy

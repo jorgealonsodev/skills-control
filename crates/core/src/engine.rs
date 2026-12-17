@@ -4,14 +4,15 @@
 
 use crate::adapters::{self, plugins};
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::fsutil;
 use crate::groups::{gentle_ai_note, origin_of, Origin, RepoIndex};
-use crate::harness::{execute, Change, Ctx, Detection, Harness, SkillState, Source};
+use crate::harness::{execute, Change, Ctx, Detection, Harness, MovedRecord, SkillState, Source};
 use crate::registry::{LastAction, Registry, Toggled};
 use crate::skill::first_sentence;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// RF-12.
 pub const NOTICE: &str = "Los cambios se verán en la próxima sesión de cada harness.";
@@ -98,11 +99,40 @@ pub struct Failure {
     pub error: String,
 }
 
+/// Row note of a skill with a stored disabled copy whose place is taken (RS-03).
+pub const STORED_COPY_NOTE: &str =
+    "Hay una copia desactivada guardada y otra instalada; al pulsar su tick podrás elegir cuál conservar.";
+
+/// Two copies of a skill for one place (RS-03): the one installed there now
+/// and the disabled one this app stored. Paths with `~`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflict {
+    pub skill: String,
+    /// Harness label.
+    pub harness: String,
+    pub harness_id: String,
+    pub current: String,
+    pub disabled: String,
+}
+
+/// Which copy [`Engine::resolve_conflict`] keeps in place.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Keep {
+    /// The installed one; the disabled copy stays in `disabled/`, forgotten.
+    Current,
+    /// The disabled one; the installed one is stored aside in `disabled/`.
+    Disabled,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReport {
     pub applied: usize,
     pub failures: Vec<Failure>,
+    /// RS-03: the UI asks which copy to keep, one dialog per conflict.
+    pub conflicts: Vec<Conflict>,
     pub notice: String,
     pub overview: Overview,
 }
@@ -119,6 +149,7 @@ pub(crate) struct Batch {
     pub(crate) changes: Vec<Change>,
     pub(crate) toggles: Vec<Toggled>,
     pub(crate) failures: Vec<Failure>,
+    pub(crate) conflicts: Vec<Conflict>,
     pub(crate) applied: usize,
 }
 
@@ -165,6 +196,18 @@ fn action_label(on: bool, what: &[String]) -> String {
 
 fn change_subject(c: &Change) -> String {
     c.subject()
+}
+
+/// Whether change `c` is part of switching `skill` in `harness` (A4).
+/// Config entries name the skill by path (`…/skill`, `…/skill/SKILL.md`)
+/// or by name.
+fn touches(c: &Change, harness: &str, skill: &str) -> bool {
+    if c.harness() != harness {
+        return false;
+    }
+    let s = c.subject();
+    let s = s.strip_suffix("/SKILL.md").unwrap_or(&s);
+    s == skill || s.rsplit('/').next() == Some(skill)
 }
 
 pub struct Engine {
@@ -242,6 +285,7 @@ impl Engine {
                 by_id.entry(e.id.as_str()).or_default().push((i, e));
             }
         }
+        let pending = self.pending(views, None);
         let repos = RepoIndex::load(&self.env);
         let mut grouped: BTreeMap<Origin, Vec<(Row, bool)>> = BTreeMap::new();
         let mut plugin_on: BTreeMap<String, bool> = BTreeMap::new();
@@ -282,12 +326,18 @@ impl Engine {
             };
             let lock_reason = (tick == Tick::Locked).then(|| entries.iter().find_map(|(_, e)| e.lock.clone())).flatten();
             let active = tick == Tick::On || (tick == Tick::Locked && entries.iter().any(|(_, e)| e.enabled));
-            let note = if origins.contains(&Origin::GentleAi) {
+            let mut note = if origins.contains(&Origin::GentleAi) {
                 let es: Vec<&SkillState> = entries.iter().map(|(_, e)| *e).collect();
                 gentle_ai_note(&self.env, id, &es)
             } else {
                 None
             };
+            if pending.iter().any(|r| r.skill == *id) {
+                note = Some(match note {
+                    Some(n) => format!("{n}. {STORED_COPY_NOTE}"),
+                    None => STORED_COPY_NOTE.into(),
+                });
+            }
             let first = entries[0].1;
             let description = entries.iter().map(|(_, e)| e.description.as_str()).find(|d| !d.is_empty()).unwrap_or("");
             let row = Row {
@@ -444,26 +494,75 @@ impl Engine {
 
     /// Enables or disables `skills` in the checked harnesses that have them
     /// (RF-09). Failures do not stop the rest (RF-10).
+    /// A clicked skill with a pending conflict (stored copy, place taken) is
+    /// not switched where the conflict is: it is reported so the user
+    /// chooses which copy to keep (RS-03).
     pub fn apply(&mut self, skills: &[String], on: bool) -> ApplyReport {
         let views = self.scan();
-        let targets: Vec<(usize, String)> =
-            self.targets(&views, skills, on).into_iter().map(|(i, s)| (i, s.to_string())).collect();
-        self.toggle(&views, targets, on, action_label(on, skills))
+        let pending = self.pending(&views, Some(skills));
+        let targets: Vec<(usize, String)> = self
+            .targets(&views, skills, on)
+            .into_iter()
+            .filter(|(i, s)| !pending.iter().any(|r| r.skill == *s && self.reads(*i, &r.from)))
+            .map(|(i, s)| (i, s.to_string()))
+            .collect();
+        let conflicts = pending.iter().map(|r| self.conflict_of(&r.harness, &r.skill, &r.from, &r.to)).collect();
+        let b = Batch { conflicts, ..Batch::default() };
+        self.toggle_batch(&views, targets, on, action_label(on, skills), b)
     }
 
     fn toggle(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, label: String) -> ApplyReport {
-        let mut b = Batch::default();
+        self.toggle_batch(views, targets, on, label, Batch::default())
+    }
+
+    fn toggle_batch(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, label: String, mut b: Batch) -> ApplyReport {
         self.toggle_into(views, targets, on, &mut b);
         if !b.changes.is_empty() {
             self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles });
         }
-        self.finish(b.applied, b.failures)
+        self.report(b.applied, b.failures, b.conflicts)
+    }
+
+    /// True when harness `i` reads the folder `home` is in.
+    fn reads(&self, i: usize, home: &Path) -> bool {
+        home.parent().is_some_and(|p| self.harnesses[i].read_dirs().iter().any(|d| d == p))
+    }
+
+    /// Moved-folder records whose place is taken again by another copy, in a
+    /// folder a checked harness reads; only for `skills` when given.
+    fn pending(&self, views: &[View], skills: Option<&[String]>) -> Vec<MovedRecord> {
+        let mut seen = BTreeSet::new();
+        self.reg
+            .moved
+            .iter()
+            .filter(|r| skills.is_none_or(|s| s.contains(&r.skill)))
+            .filter(|r| fsutil::exists(&r.from) && fsutil::exists(&r.to))
+            .filter(|r| (0..self.harnesses.len()).any(|i| self.is_checked(i, views) && self.reads(i, &r.from)))
+            .filter(|r| seen.insert(r.to.clone()))
+            .cloned()
+            .collect()
+    }
+
+    fn label_of(&self, harness_id: &str) -> String {
+        self.harnesses.iter().find(|h| h.id() == harness_id).map(|h| h.label().to_string()).unwrap_or_else(|| harness_id.into())
+    }
+
+    fn conflict_of(&self, harness_id: &str, skill: &str, current: &Path, disabled: &Path) -> Conflict {
+        // The record owner, so `resolve_conflict` finds it.
+        let owner = self.reg.moved.iter().find(|m| m.to == disabled).map(|m| m.harness.as_str()).unwrap_or(harness_id);
+        Conflict {
+            skill: skill.into(),
+            harness: self.label_of(owner),
+            harness_id: owner.into(),
+            current: self.env.tilde(current),
+            disabled: self.env.tilde(disabled),
+        }
     }
 
     /// Switches `targets` through each harness's own mechanism, adding the
     /// effects to `b` (the caller saves them as the last action).
     pub(crate) fn toggle_into(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, b: &mut Batch) {
-        let Batch { changes, toggles, failures, applied } = b;
+        let Batch { changes, toggles, failures, conflicts, applied } = b;
         for (i, id) in targets {
             let entries = views[i].entries(&id);
             if harness_state(&entries) != Some(!on) {
@@ -483,6 +582,13 @@ impl Engine {
                             changes.push(c);
                         }
                     }
+                    Err(Error::Conflict(_)) if e.path != e.home_path => {
+                        ok = false;
+                        let c = self.conflict_of(h.id(), &id, &e.home_path, &e.path);
+                        if !conflicts.contains(&c) {
+                            conflicts.push(c);
+                        }
+                    }
                     Err(err) => {
                         ok = false;
                         failures.push(Failure { harness: h.label().into(), skill: id.clone(), error: err.to_string() });
@@ -498,7 +604,11 @@ impl Engine {
         }
     }
 
-    pub(crate) fn finish(&mut self, applied: usize, mut failures: Vec<Failure>) -> ApplyReport {
+    pub(crate) fn finish(&mut self, applied: usize, failures: Vec<Failure>) -> ApplyReport {
+        self.report(applied, failures, Vec::new())
+    }
+
+    pub(crate) fn report(&mut self, applied: usize, mut failures: Vec<Failure>, conflicts: Vec<Conflict>) -> ApplyReport {
         // Same-name entries of a by-name harness share one config write:
         // report each identical failure once (L8).
         let mut seen = BTreeSet::new();
@@ -507,7 +617,7 @@ impl Engine {
             failures.push(Failure { harness: "Skills Control".into(), skill: String::new(), error: e.to_string() });
         }
         let views = self.scan();
-        ApplyReport { applied, failures, notice: NOTICE.into(), overview: self.build_overview(&views) }
+        ApplyReport { applied, failures, conflicts, notice: NOTICE.into(), overview: self.build_overview(&views) }
     }
 
     /// Switches a whole Claude Code plugin (`name@marketplace`).
@@ -535,10 +645,14 @@ impl Engine {
     pub fn undo(&mut self) -> ApplyReport {
         let Some(action) = self.reg.last_action.take() else { return self.finish(0, Vec::new()) };
         let mut failures = Vec::new();
+        let mut conflicts = Vec::new();
         let mut failed = Vec::new();
+        let mut lost = Vec::new();
         let mut applied = 0;
         for c in action.changes.iter().rev() {
             let h = self.harnesses.iter().find(|h| h.id() == c.harness());
+            // R4: say so when the exact previous bytes cannot come back.
+            let inexact = c.inexact_restore();
             let res = {
                 let ctx = Ctx { env: &self.env, moved: &self.reg.moved };
                 match h {
@@ -550,6 +664,18 @@ impl Engine {
                 Ok(()) => {
                     applied += 1;
                     self.reg.record(&self.env, &c.inverse());
+                    if let Some(f) = inexact {
+                        let f = self.env.tilde(&f);
+                        if !lost.contains(&f) {
+                            lost.push(f);
+                        }
+                    }
+                }
+                Err(Error::Conflict(_)) if matches!(c, Change::Moved { .. }) => {
+                    if let Change::Moved { harness, skill, from, to } = c {
+                        conflicts.push(self.conflict_of(harness, skill, from, to));
+                    }
+                    failed.push(c.clone());
                 }
                 Err(e) => {
                     let label = h.map(|h| h.label().to_string()).unwrap_or_else(|| c.harness().to_string());
@@ -558,14 +684,94 @@ impl Engine {
                 }
             }
         }
-        for t in &action.toggles {
+        // A4: a skill whose change could not be reverted keeps its state and
+        // its toggle stays in the action, to be undone with it later.
+        let (kept, reset): (Vec<_>, Vec<_>) =
+            action.toggles.into_iter().partition(|t| failed.iter().any(|c| touches(c, &t.harness, &t.skill)));
+        for t in &reset {
             self.reg.set_disabled(&t.harness, &t.skill, t.was_disabled);
         }
         if !failed.is_empty() {
             failed.reverse();
-            self.reg.last_action = Some(LastAction { label: action.label, changes: failed, toggles: Vec::new() });
+            self.reg.last_action = Some(LastAction { label: action.label, changes: failed, toggles: kept });
         }
-        self.finish(applied, failures)
+        let mut r = self.report(applied, failures, conflicts);
+        for f in lost {
+            r.notice.push_str(&format!(
+                " {f} no ha quedado byte a byte como estaba (cambió después o falta su copia de seguridad): solo se ha quitado lo que añadió Skills Control."
+            ));
+        }
+        r
+    }
+
+    /// RS-03: chooses which copy of `skill` stays in the place of a moved
+    /// record of `harness_id` that another copy took. Nothing is deleted;
+    /// the choice is one undoable action.
+    pub fn resolve_conflict(&mut self, skill: &str, harness_id: &str, keep: Keep) -> ApplyReport {
+        let rec = self.reg.moved.iter().find(|m| {
+            m.skill == skill && m.harness == harness_id && fsutil::exists(&m.from) && fsutil::exists(&m.to)
+        });
+        let Some(rec) = rec.cloned() else {
+            let error = format!("Ya no hay dos copias de «{skill}» entre las que elegir.");
+            return self.finish(0, vec![Failure { harness: self.label_of(harness_id), skill: skill.into(), error }]);
+        };
+        let record = |to: &Path| Change::Record {
+            harness: rec.harness.clone(),
+            skill: rec.skill.clone(),
+            from: rec.from.clone(),
+            to: to.to_path_buf(),
+            added: false,
+        };
+        let moved = |from: &Path, to: &Path| Change::Moved {
+            harness: rec.harness.clone(),
+            skill: rec.skill.clone(),
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+        };
+        let (plan, label, note) = match keep {
+            Keep::Current => (
+                vec![record(&rec.to)],
+                format!("Conservar la instalada «{skill}»"),
+                format!("La copia desactivada sigue guardada en {}.", self.env.tilde(&rec.to)),
+            ),
+            Keep::Disabled => {
+                let aside = fsutil::free_path(&self.env.disabled_dir().join(&rec.harness), &rec.skill);
+                (
+                    vec![moved(&rec.from, &aside), record(&aside), moved(&rec.to, &rec.from)],
+                    format!("Recuperar la desactivada «{skill}»"),
+                    format!("La que estaba instalada se ha guardado en {}.", self.env.tilde(&aside)),
+                )
+            }
+        };
+        let mut done: Vec<Change> = Vec::new();
+        for c in &plan {
+            let res = execute(&Ctx { env: &self.env, moved: &self.reg.moved }, c);
+            match res {
+                Ok(c) => {
+                    self.reg.record(&self.env, &c);
+                    done.push(c);
+                }
+                Err(e) => {
+                    // Put back what was done; nothing is lost either way.
+                    for d in done.iter().rev() {
+                        let inv = d.inverse();
+                        if execute(&Ctx { env: &self.env, moved: &self.reg.moved }, &inv).is_ok() {
+                            self.reg.record(&self.env, &inv);
+                        }
+                    }
+                    let f = Failure { harness: self.label_of(harness_id), skill: skill.into(), error: e.to_string() };
+                    return self.finish(0, vec![f]);
+                }
+            }
+        }
+        // Either way the skill is enabled there now, by the user's choice.
+        let was_disabled = self.reg.is_disabled(harness_id, skill);
+        self.reg.set_disabled(harness_id, skill, false);
+        let toggles = vec![Toggled { harness: harness_id.into(), skill: skill.into(), on: true, was_disabled }];
+        self.reg.last_action = Some(LastAction { label, changes: done, toggles });
+        let mut r = self.finish(1, Vec::new());
+        r.notice = format!("{NOTICE} {note}");
+        r
     }
 
     /// "Desactivar otra vez" (RF-16): disables every returned skill again.

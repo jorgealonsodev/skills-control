@@ -13,7 +13,7 @@ use crate::fsutil;
 use crate::harness::Ctx;
 use crate::registry::LastAction;
 use archive::{HarnessRecord, Manifest, PluginRecord, SkillRecord, FORMAT_VERSION};
-use capture::{capture, hash_of, materialize, resolve, Captured};
+use capture::{capture, materialize, resolve, Captured};
 use plan::stored;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -239,10 +239,10 @@ impl Engine {
                 } else if fsutil::exists(&at) {
                     continue;
                 } else {
-                    materialize(&at, &rec.link_target, &rec.files, &loaded.blobs)
+                    materialize(&at, &rec.link_target, &rec.files, &loaded.blobs).map(|()| true)
                 };
                 match res {
-                    Ok(()) => content += 1,
+                    Ok(changed) => content += usize::from(changed),
                     Err(e) => b.failures.push(Failure {
                         harness: self.harnesses[i].label().into(),
                         skill: rec.id.clone(),
@@ -282,7 +282,7 @@ impl Engine {
             self.reg.last_action = None;
         }
         let fresh = self.items(p.new_since.iter().map(|(i, s)| (*i, s.as_str())));
-        let mut report = self.finish(b.applied + content, b.failures);
+        let mut report = self.report(b.applied + content, b.failures, b.conflicts);
         if !fresh.is_empty() {
             let list: Vec<String> = fresh.iter().map(|it| format!("{} ({})", it.skill, it.harness)).collect();
             report.notice = format!("{NOTICE} No se han tocado las skills instaladas después de la copia: {}.", list.join(", "));
@@ -311,35 +311,32 @@ impl Engine {
 }
 
 /// Puts the stored version of a modified skill at `cur`. The current one is
-/// moved to `keep` first, never deleted (RS-01). For a link, the link and
-/// its target are each replaced only if they differ.
-fn replace(cur: &Path, rec: &SkillRecord, keep: &Path, blobs: &HashMap<String, Vec<u8>>) -> Result<()> {
+/// moved to `keep` first, never deleted (RS-01). For a linked skill only the
+/// link itself is restored: the folder it points to is the user's and is
+/// never rewritten (A3); it is rebuilt from the copy only if it is gone.
+/// Returns whether anything changed.
+fn replace(cur: &Path, rec: &SkillRecord, keep: &Path, blobs: &HashMap<String, Vec<u8>>) -> Result<bool> {
     let keep_entry = |from: &Path, name: &str| fsutil::move_entry(from, &fsutil::free_path(keep, name));
     let is_link = fs::symlink_metadata(cur).is_ok_and(|m| m.file_type().is_symlink());
     match (&rec.link_target, is_link) {
         (Some(t), true) => {
             let now = fs::read_link(cur).map_err(|e| Error::io(cur, e))?;
-            if now != Path::new(t) {
-                keep_entry(cur, &format!("{}.enlace", rec.id))?;
-            }
-            let target = resolve(cur, t);
-            if fsutil::exists(&target) {
-                let c = capture(&target, &mut HashMap::new())?;
-                if hash_of(&None, &c.files) != hash_of(&None, &rec.files) {
-                    keep_entry(&target, &rec.id)?;
+            if now == Path::new(t) {
+                let target = resolve(cur, t);
+                if fsutil::exists(&target) {
+                    return Ok(false);
                 }
+                materialize(&target, &None, &rec.files, blobs)?;
+                return Ok(true);
             }
-            if !fsutil::exists(cur) {
-                materialize(cur, &rec.link_target, &rec.files, blobs)
-            } else if !fsutil::exists(&target) {
-                materialize(&target, &None, &rec.files, blobs)
-            } else {
-                Ok(())
-            }
+            keep_entry(cur, &format!("{}.enlace", rec.id))?;
+            materialize(cur, &rec.link_target, &rec.files, blobs)?;
+            Ok(true)
         }
         _ => {
             keep_entry(cur, &rec.id)?;
-            materialize(cur, &rec.link_target, &rec.files, blobs)
+            materialize(cur, &rec.link_target, &rec.files, blobs)?;
+            Ok(true)
         }
     }
 }

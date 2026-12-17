@@ -19,7 +19,7 @@ home (see `scripts/sandbox.sh`). Real skills are never touched by tests.
 | `env` | Paths: `~/.local/share/skills-control/{disabled,snapshots}`, `~/.local/state/skills-control/state.json`, `which()` |
 | `error` | User-facing errors (Spanish); never contain config contents (RS-06) |
 | `skill` | Scan a skills folder, parse `SKILL.md` front matter, first sentence |
-| `fsutil` | `move_entry` (links stay links, never overwrite), `atomic_write` (keeps mode, backup), `edit_file` (re-read if changed) |
+| `fsutil` | `move_entry` (links stay links, never overwrite), `atomic_write` (keeps mode, backup; a symlinked config stays a link), `edit_file` (re-read if changed) |
 | `jsonedit` | Comment/order preserving JSON(C) edits on our own keys only |
 | `harness` | `Harness` trait, `Detection`, `SkillState`, `Toggle`, `Change` |
 | `adapters/*` | One module per harness / mechanism |
@@ -77,6 +77,7 @@ enum Change {
     JsonValue { harness, file, path: Vec<String>, before: Option<serde_json::Value>, after: Option<serde_json::Value> },
     JsonArrayObject { harness, file, path: Vec<String>, entry: serde_json::Value, added: bool, created: Created },  // OpenCode rule
     TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool, created: Created },                           // Codex entry
+    Record { harness, skill, from: PathBuf, to: PathBuf, added: bool },  // registry only: keep/forget a moved record (conflicts)
 }
 struct Created {                 // filled by `execute` when adding; `#[serde(default)]`, omitted when empty
     from: Option<usize>,         // path[from..] did not exist (Codex: 0 = `skills`, 1 = `skills.config`)
@@ -94,13 +95,44 @@ version that the write kept in `config-backups` (never the contents: configs may
 RS-06/RS-07), with the SHA-256 of the previous and of the written text. That copy is written
 back only while the file's SHA-256 is still exactly what the add wrote and the copy still
 hashes to the previous text; otherwise the entry-level inverse runs, so edits made by others
-are kept (RS-04). A `before` text saved by older versions is still read and used, but never
-written again. Disable + undo therefore
+are kept (RS-04), and the undo `notice` says which file did not come back byte for byte (R4).
+When the add created the file there is no backup: `beforeSha256` is the SHA-256 of the empty
+text and the inverse leaves no file. A `before` text saved by older versions is moved, when
+state.json is loaded, into a `config-backups/<file>.antes` copy (0600) recorded as `backup` +
+`beforeSha256`, and state.json is saved at once: it never goes back into state.json.
+Disable + undo therefore
 leaves configs byte-identical (criterion 2). Changes saved without `created` remove only the
 entry. `ApplyReport.failures` lists each identical (harness, skill, error) once. Serialised with
 `"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`, `jsonArrayObject`, `tomlSkillEntry`);
 `Change::subject()` names the skill for labels and failures. Config writes refuse a read-only
-file (the user's choice) and report it (RF-10).
+file (the user's choice) and report it (RF-10). A config that is a symlink (dotfiles, also
+chained or relative) stays a link: `atomic_write` follows it and writes the real file
+atomically next to it, keeping its mode, and backs up the real file.
+
+Moving across file systems copies then removes. A failed copy removes the partial copy; a
+failed removal after a full copy keeps both and the error names both paths (A1).
+
+### Conflicts (RS-03)
+
+A moved-out skill whose home path is taken again (a sync reinstalled it) is a **conflict**:
+never overwritten, never a silent no-op. The installed copy shows the tick (`on`), so the
+row carries the note `STORED_COPY_NOTE` ("Hay una copia desactivada guardada…") while a moved
+record of that skill, in a folder a checked harness reads, has both paths present.
+
+- `apply(skills, on)` (either direction) reports such a record in `ApplyReport.conflicts`
+  and does not switch the skill in the harnesses that read that folder; the rest proceeds.
+- A move back that hits an occupied path while applying (two stored copies) or while undoing
+  is reported the same way, not as a failure; an undo keeps that change (and its toggle, A4)
+  as the last action.
+- `resolve_conflict(skill, harness_id, keep)`, one undoable action, the skill counted enabled:
+  - `Keep::Current`: the installed one stays; the disabled copy stays on disk in `disabled/`,
+    only its record is dropped (`Change::Record`), and `notice` gives its path.
+  - `Keep::Disabled`: the installed one is moved to `disabled/<harness>/<skill>[.N]` (free
+    name, no record), then the disabled copy is moved back; `notice` gives where the installed
+    one went. Nothing is ever deleted.
+
+The UI shows one dialog per conflict ("Ya hay otra «X» en <harness>. ¿Cuál conservar?",
+"Conservar la instalada" / "Recuperar la desactivada" / "Decidir más tarde").
 
 `ClaudePlugin` lives in `adapters/plugins.rs`: plugin skills are listed by the Claude Code
 harness with `lock = "Los plugins se activan enteros"`; `Engine::set_plugin` writes
@@ -127,6 +159,7 @@ engine.plan(skills: &[String], on: bool) -> Plan
 engine.apply(skills: &[String], on: bool) -> ApplyReport
 engine.set_plugin(plugin: &str, on: bool) -> ApplyReport
 engine.undo() -> ApplyReport
+engine.resolve_conflict(skill: &str, harness_id: &str, keep: Keep) -> ApplyReport   // Keep: "current" | "disabled"
 engine.disable_returned() -> ApplyReport
 engine.dismiss_returned() -> Result<()>
 ```
@@ -150,6 +183,8 @@ type Row = { id: string; name: string; summary: string; tick: Tick;
 type Plan = { warnings: string[] };            // RF-13: shared-folder effects (only when disabling)
 type ApplyReport = { applied: number;          // (harness, skill) pairs switched / changes undone
   failures: { harness: string; skill: string; error: string }[];   // harness = label
+  conflicts: { skill: string; harness: string; harnessId: string;  // RS-03; harness = label
+               current: string; disabled: string }[];              // "~" paths
   notice: string; overview: Overview };       // RF-10, RF-12
 ```
 

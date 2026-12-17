@@ -56,7 +56,19 @@ impl Registry {
         if text.trim().is_empty() {
             return Ok(Registry { version: 1, ..Default::default() });
         }
-        serde_json::from_str(&text).map_err(|e| Error::format(&file, e.to_string()))
+        let mut reg: Registry = serde_json::from_str(&text).map_err(|e| Error::format(&file, e.to_string()))?;
+        let mut migrated = false;
+        if let Some(a) = reg.last_action.as_mut() {
+            let dir = env.data_dir.join("config-backups");
+            for c in &mut a.changes {
+                migrated |= c.migrate_legacy_before(&dir);
+            }
+        }
+        // Saved at once, so the copy is written only once.
+        if migrated {
+            reg.save(env)?;
+        }
+        Ok(reg)
     }
 
     pub fn save(&self, env: &Env) -> Result<()> {
@@ -68,6 +80,13 @@ impl Registry {
 
     /// Keeps moved-folder records in step with a change done on disk.
     pub fn record(&mut self, env: &Env, change: &Change) {
+        if let Change::Record { harness, skill, from, to, added } = change {
+            self.moved.retain(|m| &m.to != to);
+            if *added {
+                self.moved.push(MovedRecord { harness: harness.clone(), skill: skill.clone(), from: from.clone(), to: to.clone() });
+            }
+            return;
+        }
         if let Change::Moved { harness, skill, from, to } = change {
             let store = env.disabled_dir();
             if to.starts_with(&store) {
