@@ -1,7 +1,7 @@
 // Skills Control window: thin Tauri commands over `skills-control-core`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use skills_control_core::engine::{ApplyReport, Engine, Overview, Plan};
+use skills_control_core::engine::{ApplyReport, Engine, Keep, Overview, Plan};
 use skills_control_core::snapshot::{RestoreMode, SnapshotDiff, SnapshotInfo};
 use skills_control_core::Env;
 use std::sync::Mutex;
@@ -44,6 +44,12 @@ fn set_plugin(app: State<App>, plugin: String, on: bool) -> Res<ApplyReport> {
 #[tauri::command]
 fn undo(app: State<App>) -> Res<ApplyReport> {
     with(&app, |e| Ok(e.undo()))
+}
+
+/// RS-03: `keep` is "current" or "disabled".
+#[tauri::command]
+fn resolve_conflict(app: State<App>, skill: String, harness: String, keep: Keep) -> Res<ApplyReport> {
+    with(&app, |e| Ok(e.resolve_conflict(&skill, &harness, keep)))
 }
 
 #[tauri::command]
@@ -92,6 +98,7 @@ fn main() {
             apply,
             set_plugin,
             undo,
+            resolve_conflict,
             disable_returned,
             dismiss_returned,
             snapshots_list,

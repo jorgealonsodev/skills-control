@@ -59,9 +59,21 @@ export interface Failure {
   error: string;
 }
 
+/** RS-03: two copies of a skill for one place; paths with "~". */
+export interface Conflict {
+  skill: string;
+  harness: string;
+  harnessId: string;
+  current: string;
+  disabled: string;
+}
+
+export type Keep = "current" | "disabled";
+
 export interface ApplyReport {
   applied: number;
   failures: Failure[];
+  conflicts: Conflict[];
   notice: string;
   overview: Overview;
 }

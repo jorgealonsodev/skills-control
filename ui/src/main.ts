@@ -3,10 +3,10 @@
 
 import { api } from "./api.js";
 import { openBackups } from "./backups.js";
-import { confirmDialog } from "./dialogs.js";
+import { choiceDialog, confirmDialog } from "./dialogs.js";
 import { $, clear, h } from "./dom.js";
 import { t } from "./i18n/es.js";
-import type { ApplyReport, Failure, Group, Overview, Row, Tick } from "./types.js";
+import type { ApplyReport, Conflict, Failure, Group, Keep, Overview, Row, Tick } from "./types.js";
 
 // ---- state -----------------------------------------------------------------
 
@@ -112,6 +112,35 @@ function showStatus(text: string, failures: Failure[], error = false) {
 function handleReport(r: ApplyReport) {
   setOverview(r.overview);
   showStatus(r.notice, r.failures);
+  if (r.conflicts?.length) void askConflicts(r.conflicts);
+}
+
+// ---- conflicts (RS-03): never overwrite, ask which copy to keep ----------------
+
+async function askConflicts(conflicts: Conflict[]) {
+  for (const c of conflicts) {
+    const keep = await choiceDialog<Keep>({
+      title: t.conflictTitle(c.skill, c.harness),
+      body: h(
+        "div",
+        {},
+        h("p", {}, h("strong", {}, t.conflictCurrent), " ", h("code", {}, c.current)),
+        h("p", {}, h("strong", {}, t.conflictDisabled), " ", h("code", {}, c.disabled)),
+        h("p", { class: "hint" }, t.conflictNote),
+      ),
+      choices: [
+        { value: "current", label: t.keepCurrent, primary: true },
+        { value: "disabled", label: t.keepDisabled },
+      ],
+      cancel: t.decideLater,
+    });
+    if (!keep) continue;
+    const r = await run(() => api.resolveConflict(c.skill, c.harnessId, keep));
+    if (r) {
+      setOverview(r.overview);
+      showStatus(r.notice, r.failures);
+    }
+  }
 }
 
 // ---- data flow ---------------------------------------------------------------

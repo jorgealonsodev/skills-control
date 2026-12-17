@@ -139,6 +139,8 @@ dialog h3 { font-size: 13px; margin: 12px 0 6px; }
 dialog h4 { font-size: 12px; margin: 6px 0 2px; }
 dialog.confirm { max-width: 520px; }
 .confirm-body ul { padding-left: 20px; }
+dialog.choice code { word-break: break-all; font-size: 12px; }
+dialog.choice .hint { opacity: .75; font-size: 12px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 dialog.backups { width: min(660px, 94vw); max-height: 90vh; overflow: auto; }
 dialog.backups header { display: flex; justify-content: space-between; align-items: center; }

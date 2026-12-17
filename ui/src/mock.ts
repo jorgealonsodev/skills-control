@@ -3,7 +3,7 @@
 // URL flags: ?firstRun (no harness checked), ?noReturned (no banner), ?noSandbox.
 
 import type {
-  ApplyReport, Failure, Group, Harness, Item, Overview, Plan, Row, SnapshotDiff,
+  ApplyReport, Conflict, Failure, Group, Harness, Item, Overview, Plan, Row, SnapshotDiff,
   SnapshotInfo, Tick,
 } from "./types.js";
 import { formatDate } from "./dom.js";
@@ -19,6 +19,8 @@ interface MockSkill {
   note?: string;
   otherOrigins?: string[];
   lockReason?: string;
+  /** Harnesses with a stored disabled copy whose place is taken again (RS-03). */
+  stored?: string[];
 }
 
 interface MockGroup {
@@ -34,6 +36,9 @@ interface Snapshot {
 }
 
 const LATENCY_MS = 120;
+
+const STORED_NOTE = "Hay una copia desactivada guardada y otra instalada; al pulsar su tick podrás elegir cuál conservar.";
+const STORED_PATH = (h: string, id: string) => `~/.local/share/skills-control/disabled/${h}/${id}`;
 
 const HARNESSES: Harness[] = [
   { id: "claude", label: "Claude Code", dir: "~/.claude/skills", dirExists: true, program: "/usr/bin/claude", checked: true, readOnly: null },
@@ -73,7 +78,7 @@ function initialSkills(): MockSkill[] {
     sk("strix-recon", "repo:usestrix/strix", "Map the attack surface of an authorized target. Passive first.", { claude: "on", opencode: "on" }),
     sk("strix-report", "repo:usestrix/strix", "Write a pentest report from findings.", { claude: "on", opencode: "on" }),
     sk("seo-audit", "own", "Audit a website for technical SEO issues. Lighthouse and crawl.", { claude: "on", opencode: "on" }),
-    sk("seo-keywords", "own", "Research keywords for a topic and cluster them.", { claude: "on", opencode: "on" }),
+    sk("seo-keywords", "own", "Research keywords for a topic and cluster them.", { claude: "on", opencode: "on" }, { stored: ["claude"] }),
     sk("broken-skill", "own", "Example skill whose change fails in OpenCode.", { claude: "on", opencode: "on" }),
     sk("pdf-tools", "own", "Fill, split and merge PDF files. Requires qpdf.", { claude: "off", opencode: "off", "gentle-shell": "off" }),
     sk("codex-only", "own", "Only present in Codex.", { codex: "on" }),
@@ -109,6 +114,14 @@ export function createMock() {
   const label = (id: string) => harnesses.find((h) => h.id === id)?.label ?? id;
   const checked = () => harnesses.filter((h) => h.checked).map((h) => h.id);
   const canWrite = (id: string) => !harnesses.find((h) => h.id === id)?.readOnly;
+  const pendingOf = (s: MockSkill) => (s.stored ?? []).filter((h) => checked().includes(h));
+  const conflictOf = (s: MockSkill, h: string): Conflict => ({
+    skill: s.id,
+    harness: label(h),
+    harnessId: h,
+    current: `${harnesses.find((x) => x.id === h)?.dir ?? "~"}/${s.id}`,
+    disabled: STORED_PATH(h, s.id),
+  });
   const statesOf = () => Object.fromEntries(skills.map((s) => [s.id, { ...s.has }]));
 
   function rowOf(s: MockSkill): Row | null {
@@ -128,7 +141,7 @@ export function createMock() {
       tick,
       activeIn: tick === "mixed" ? toggleable.filter((h) => s.has[h] === "on").map(label) : [],
       lockReason: tick === "locked" ? s.lockReason ?? readOnlyReason ?? "Este harness no permite desactivarla" : null,
-      note: s.note ?? null,
+      note: [s.note, pendingOf(s).length ? STORED_NOTE : null].filter(Boolean).join(". ") || null,
       otherOrigins: s.otherOrigins ?? [],
     };
   }
@@ -176,9 +189,12 @@ export function createMock() {
   function apply(ids: string[], on: boolean): ApplyReport {
     remember(`${on ? "activar" : "desactivar"} ${ids.length === 1 ? ids[0] : ids.length + " skills"}`);
     const failures: Failure[] = [];
+    const conflicts: Conflict[] = [];
     let applied = 0;
     for (const s of skills.filter((x) => ids.includes(x.id))) {
+      for (const h of pendingOf(s)) conflicts.push(conflictOf(s, h));
       for (const h of checked()) {
+        if (pendingOf(s).includes(h)) continue;
         const st = s.has[h];
         if (st === undefined || st === "locked" || !canWrite(h)) continue;
         if (s.id === "broken-skill" && h === "opencode") {
@@ -191,7 +207,7 @@ export function createMock() {
         }
       }
     }
-    return { applied, failures, notice: "El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
+    return { applied, failures, conflicts, notice: "El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
   }
 
   function diff(snap: Snapshot): SnapshotDiff {
@@ -265,14 +281,28 @@ export function createMock() {
     set_plugin: (a) => {
       remember(`${a.on ? "activar" : "desactivar"} el plugin ${a.plugin as string}`);
       pluginOn = a.on as boolean;
-      return { applied: 1, failures: [], notice: "El cambio se verá en la próxima sesión de Claude Code.", overview: overview(null) };
+      return { applied: 1, failures: [], conflicts: [], notice: "El cambio se verá en la próxima sesión de Claude Code.", overview: overview(null) };
     },
     undo: () => {
       if (!last) throw "No hay nada que deshacer";
       skills = last.skills;
       pluginOn = last.pluginOn;
       last = null;
-      return { applied: 1, failures: [], notice: "Deshecho. El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
+      return { applied: 1, failures: [], conflicts: [], notice: "Deshecho. El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
+    },
+    resolve_conflict: (a) => {
+      const s = skills.find((x) => x.id === a.skill);
+      const h = a.harness as string;
+      if (!s || !(s.stored ?? []).includes(h)) {
+        return { applied: 0, failures: [{ harness: label(h), skill: String(a.skill), error: `Ya no hay dos copias de «${String(a.skill)}» entre las que elegir.` }], conflicts: [], notice: "", overview: overview(null) };
+      }
+      const keep = a.keep as "current" | "disabled";
+      remember(`${keep === "current" ? "Conservar la instalada" : "Recuperar la desactivada"} «${s.id}»`);
+      s.stored = (s.stored ?? []).filter((x) => x !== h);
+      s.has[h] = "on";
+      returned = returned.filter((r) => !(r.skill === s.id && (r.harness === label(h) || r.harness === h)));
+      const where = keep === "current" ? `La copia desactivada sigue guardada en ${STORED_PATH(h, s.id)}.` : `La que estaba instalada se ha guardado en ${STORED_PATH(h, s.id)}.1.`;
+      return { applied: 1, failures: [], conflicts: [], notice: `Los cambios se verán en la próxima sesión de cada harness. ${where}`, overview: overview(null) };
     },
     disable_returned: () => {
       remember("desactivar otra vez las skills que volvieron");
@@ -284,7 +314,7 @@ export function createMock() {
       }
       const n = returned.length;
       returned = [];
-      return { applied: n, failures: [], notice: "El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
+      return { applied: n, failures: [], conflicts: [], notice: "El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
     },
     dismiss_returned: () => {
       returned = [];
@@ -318,7 +348,7 @@ export function createMock() {
           }
         }
       }
-      return { applied, failures: [], notice: "Restaurada. El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
+      return { applied, failures: [], conflicts: [], notice: "Restaurada. El cambio se verá en la próxima sesión de cada harness.", overview: overview(null) };
     },
     snapshot_delete: (a) => {
       snapshots.splice(snapshots.indexOf(find(a.id as string)), 1);

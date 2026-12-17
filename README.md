@@ -40,6 +40,10 @@ npm run tauri build       # .deb and AppImage in target/release/bundle/
 
 Run in development with `npm run tauri dev`.
 
+On a clean checkout `cargo build` / `cargo clippy --workspace` also work before
+`npm run build:ui`: `src-tauri/build.rs` writes a placeholder `ui/dist/index.html` when it
+is missing (`ui/dist` is ignored, never committed). Run `npm run build:ui` to get the real UI.
+
 ## Try it safely
 
 `scripts/sandbox.sh` creates a fake home with a group of `skills-control-test-*` skills

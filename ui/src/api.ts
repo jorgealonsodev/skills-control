@@ -2,7 +2,7 @@
 // app (`withGlobalTauri`), an in-memory mock in a plain browser.
 
 import type {
-  ApplyReport, Overview, Plan, RestoreMode, SnapshotDiff, SnapshotInfo,
+  ApplyReport, Keep, Overview, Plan, RestoreMode, SnapshotDiff, SnapshotInfo,
 } from "./types.js";
 import { createMock } from "./mock.js";
 
@@ -33,6 +33,8 @@ export const api = {
   apply: (skills: string[], on: boolean) => invoke<ApplyReport>("apply", { skills, on }),
   setPlugin: (plugin: string, on: boolean) => invoke<ApplyReport>("set_plugin", { plugin, on }),
   undo: () => invoke<ApplyReport>("undo"),
+  resolveConflict: (skill: string, harness: string, keep: Keep) =>
+    invoke<ApplyReport>("resolve_conflict", { skill, harness, keep }),
   disableReturned: () => invoke<ApplyReport>("disable_returned"),
   dismissReturned: () => invoke<void>("dismiss_returned"),
   snapshotsList: () => invoke<SnapshotInfo[]>("snapshots_list"),

@@ -48,6 +48,14 @@ export const es = {
   confirmSharedTitle: "Este cambio afecta a otros harnesses",
   confirmSharedIntro: "Antes de aplicarlo, ten en cuenta:",
   errorPrefix: "Error: ",
+  // Conflict (RS-03): a disabled copy and an installed one for the same place
+  conflictTitle: (skill: string, harness: string) => `Ya hay otra «${skill}» en ${harness}. ¿Cuál conservar?`,
+  conflictCurrent: "Instalada ahora:",
+  conflictDisabled: "Desactivada (guardada por Skills Control):",
+  conflictNote: "No se borra ninguna: la otra queda guardada y se puede deshacer.",
+  keepCurrent: "Conservar la instalada",
+  keepDisabled: "Recuperar la desactivada",
+  decideLater: "Decidir más tarde",
   // Backups window (PRD §5 "Ventana de copias")
   backupsTitle: "Copias de seguridad",
   createBackup: "Crear copia",
