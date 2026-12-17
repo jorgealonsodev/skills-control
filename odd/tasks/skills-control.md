@@ -34,7 +34,8 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T7 | S4, S10, S12(4) | returned warning in core (tests/returned.rs) + UI banner; `npx tauri build` → .deb 4 MB + AppImage 81 MB, .desktop/icons checked | done | 44a51b8, 178d4b4 |
 | T8 | S8, S3, S12(2,8) | worker mxrvwtz4: B1 symlinked configs, B2 conflict dialog, review/verify advisories; 110 tests | done | a98d615, 8350bed |
 | T9 | S8, S3 | review advisories round 2 (review-172f94370e29fc2e), worker mxrwe3va; 117 tests | done | 46eaa2e |
-| T10 | S5, S8 (RS-01) | automatic "Estado inicial" snapshot on first run, never auto-pruned (after T9) | todo | |
+| T10 | S5, S8 (RS-01) | automatic "Estado inicial" snapshot on first run, never auto-pruned; worker mxrwlky5; 121 tests | done | 326c856 |
+| T11 | S3 (RF-11) | review-ace2e5430f7e9e76 advisories: merge only failed-undo leftovers into resolve_conflict undo; release build without UI only blocks `tauri build`/bundles; rollback-failure test; partial-move on undo path recorded; migration save failure notice | todo | |
 
 ## Log
 
@@ -51,3 +52,4 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 - L11 (decision): B2 design accepted (row note + conflict report on click + resolve_conflict Current/Disabled, undoable). A2 (check/rename race) left as known limit.
 - L12 (evidence): T8 slice native review approved (review-172f94370e29fc2e) with 11 advisories; data-safety ones taken as T9.
 - L13 (user): "igual deberia tener una base de datos propia sqlite, para guardar las skills, para que no se pierdan" → decision: no SQLite (duplicates snapshot content, breaks PRD §10 `.tar.zst` design, adds a second source of truth); gap addressed instead by T10: automatic initial snapshot on first run, kept forever. SQLite remains possible later as a history index over snapshots.
+- L14 (evidence): T9 slice native review approved (review-ace2e5430f7e9e76) with 8 advisories; behavior ones queued as T11 after T10.
