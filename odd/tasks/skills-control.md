@@ -35,7 +35,7 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T8 | S8, S3, S12(2,8) | worker mxrvwtz4: B1 symlinked configs, B2 conflict dialog, review/verify advisories; 110 tests | done | a98d615, 8350bed |
 | T9 | S8, S3 | review advisories round 2 (review-172f94370e29fc2e), worker mxrwe3va; 117 tests | done | 46eaa2e |
 | T10 | S5, S8 (RS-01) | automatic "Estado inicial" snapshot on first run, never auto-pruned; worker mxrwlky5; 121 tests | done | 326c856 |
-| T11 | S3 (RF-11) | review-ace2e5430f7e9e76 advisories: merge only failed-undo leftovers into resolve_conflict undo; release build without UI only blocks `tauri build`/bundles; rollback-failure test; partial-move on undo path recorded; migration save failure notice | todo | |
+| T11 | S3 (RF-11) | review-ace2e5430f7e9e76 advisories: merge only failed-undo leftovers into resolve_conflict undo; release build without UI only blocks `tauri build`/bundles; rollback-failure test; partial-move on undo path recorded; migration save failure notice; worker mxrwqspw; 126 tests | done | 137dda8 |
 
 ## Log
 
