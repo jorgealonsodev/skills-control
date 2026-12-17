@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Skills Control</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="title-row">
+      <h1 data-t="appTitle">Skills Control</h1>
+      <span id="sandbox" class="badge" data-t="sandbox" hidden>Sandbox</span>
+      <span id="working" class="working" role="status" hidden><span class="spinner" aria-hidden="true"></span><span data-t="working">Trabajando…</span></span>
+    </div>
+    <div class="harness-row">
+      <span class="label" data-t="harnesses">Harnesses</span>
+      <div id="harnesses" class="chips" role="group" aria-label="Harnesses"></div>
+    </div>
+    <div class="toolbar">
+      <label for="search" class="label" data-t="search">Buscar:</label>
+      <input id="search" type="search" autocomplete="off" spellcheck="false">
+      <span class="spacer"></span>
+      <button id="backups-btn" type="button" data-t="backups">Copias</button>
+      <button id="undo-btn" type="button" data-t="undo" disabled>Deshacer</button>
+    </div>
+  </header>
+  <section id="banner" class="banner" role="alert" hidden></section>
+  <section id="status" class="status" role="status" aria-live="polite" hidden></section>
+  <main id="list" class="list" role="tree" aria-label="Skills"></main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

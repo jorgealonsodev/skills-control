@@ -1,0 +1,90 @@
+// JSON contract with the core (docs/architecture.md, "Engine API").
+
+export type Tick = "on" | "off" | "mixed" | "locked";
+
+export interface Harness {
+  id: string;
+  label: string;
+  dir: string;
+  dirExists: boolean;
+  program: string | null;
+  checked: boolean;
+  readOnly: string | null;
+}
+
+export interface Row {
+  id: string;
+  name: string;
+  summary: string;
+  tick: Tick;
+  activeIn: string[];
+  lockReason: string | null;
+  note: string | null;
+  otherOrigins: string[];
+}
+
+export interface Group {
+  key: string;
+  label: string;
+  kind: "builtin" | "plugin" | "gentle-ai" | "repo" | "own";
+  plugin: string | null;
+  tick: Tick;
+  enabled: number;
+  total: number;
+  rows: Row[];
+}
+
+export interface Returned {
+  skill: string;
+  harness: string;
+}
+
+export interface Overview {
+  sandbox: boolean;
+  firstRun: boolean;
+  canUndo: boolean;
+  undoLabel: string | null;
+  harnesses: Harness[];
+  groups: Group[];
+  returned: Returned[];
+}
+
+export interface Plan {
+  warnings: string[];
+}
+
+export interface Failure {
+  harness: string;
+  skill: string;
+  error: string;
+}
+
+export interface ApplyReport {
+  applied: number;
+  failures: Failure[];
+  notice: string;
+  overview: Overview;
+}
+
+export interface SnapshotInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+  automatic: boolean;
+  skillCount: number;
+}
+
+export interface Item {
+  skill: string;
+  harness: string;
+}
+
+export interface SnapshotDiff {
+  enable: Item[];
+  disable: Item[];
+  missing: Item[];
+  modified: Item[];
+  newSince: Item[];
+}
+
+export type RestoreMode = "ticks" | "full";
