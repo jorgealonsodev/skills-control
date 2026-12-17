@@ -83,6 +83,16 @@ pub fn group_of<'a>(o: &'a Overview, id: &str) -> &'a Group {
     o.groups.iter().find(|g| g.rows.iter().any(|r| r.id == id)).unwrap_or_else(|| panic!("no row {id}"))
 }
 
+/// `readOnly` message of harness `id` (unknown config format, RS-04).
+pub fn read_only<'a>(o: &'a Overview, id: &str) -> Option<&'a str> {
+    o.harnesses.iter().find(|h| h.id == id).unwrap_or_else(|| panic!("no harness {id}")).read_only.as_deref()
+}
+
+/// File mode bits of `rel`.
+pub fn mode(h: &Home, rel: &str) -> u32 {
+    fs::metadata(h.p(rel)).unwrap().permissions().mode() & 0o777
+}
+
 pub fn count_rows(o: &Overview, id: &str) -> usize {
     o.groups.iter().flat_map(|g| &g.rows).filter(|r| r.id == id).count()
 }

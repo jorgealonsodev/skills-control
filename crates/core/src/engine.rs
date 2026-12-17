@@ -108,13 +108,22 @@ pub struct ApplyReport {
 }
 
 /// One harness as scanned now.
-struct View {
-    det: Detection,
-    list: std::result::Result<Vec<SkillState>, String>,
+pub(crate) struct View {
+    pub(crate) det: Detection,
+    pub(crate) list: std::result::Result<Vec<SkillState>, String>,
+}
+
+/// Effects of one or more toggle passes, saved as a single action.
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub(crate) changes: Vec<Change>,
+    pub(crate) toggles: Vec<Toggled>,
+    pub(crate) failures: Vec<Failure>,
+    pub(crate) applied: usize,
 }
 
 impl View {
-    fn entries<'a>(&'a self, id: &str) -> Vec<&'a SkillState> {
+    pub(crate) fn entries<'a>(&'a self, id: &str) -> Vec<&'a SkillState> {
         match &self.list {
             Ok(l) => l.iter().filter(|e| e.id == id).collect(),
             Err(_) => Vec::new(),
@@ -124,7 +133,7 @@ impl View {
 
 /// Whether a harness loads the skill, counting only entries it can toggle;
 /// `None` when it has none.
-fn harness_state(entries: &[&SkillState]) -> Option<bool> {
+pub(crate) fn harness_state(entries: &[&SkillState]) -> Option<bool> {
     let toggleable: Vec<_> = entries.iter().filter(|e| e.lock.is_none()).collect();
     (!toggleable.is_empty()).then(|| toggleable.iter().any(|e| e.enabled))
 }
@@ -155,17 +164,13 @@ fn action_label(on: bool, what: &[String]) -> String {
 }
 
 fn change_subject(c: &Change) -> String {
-    match c {
-        Change::Moved { skill, .. } => skill.clone(),
-        Change::JsonArrayEntry { entry, .. } => entry.clone(),
-        Change::JsonValue { path, .. } => path.last().cloned().unwrap_or_default(),
-    }
+    c.subject()
 }
 
 pub struct Engine {
-    env: Env,
-    harnesses: Vec<Box<dyn Harness>>,
-    reg: Registry,
+    pub(crate) env: Env,
+    pub(crate) harnesses: Vec<Box<dyn Harness>>,
+    pub(crate) reg: Registry,
     query: Option<String>,
 }
 
@@ -185,7 +190,7 @@ impl Engine {
         &self.env
     }
 
-    fn scan(&self) -> Vec<View> {
+    pub(crate) fn scan(&self) -> Vec<View> {
         let ctx = Ctx { env: &self.env, moved: &self.reg.moved };
         self.harnesses
             .iter()
@@ -447,10 +452,18 @@ impl Engine {
     }
 
     fn toggle(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, label: String) -> ApplyReport {
-        let mut changes = Vec::new();
-        let mut toggles = Vec::new();
-        let mut failures = Vec::new();
-        let mut applied = 0;
+        let mut b = Batch::default();
+        self.toggle_into(views, targets, on, &mut b);
+        if !b.changes.is_empty() {
+            self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles });
+        }
+        self.finish(b.applied, b.failures)
+    }
+
+    /// Switches `targets` through each harness's own mechanism, adding the
+    /// effects to `b` (the caller saves them as the last action).
+    pub(crate) fn toggle_into(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, b: &mut Batch) {
+        let Batch { changes, toggles, failures, applied } = b;
         for (i, id) in targets {
             let entries = views[i].entries(&id);
             if harness_state(&entries) != Some(!on) {
@@ -477,19 +490,15 @@ impl Engine {
                 }
             }
             if ok {
-                applied += 1;
+                *applied += 1;
                 let was_disabled = self.reg.is_disabled(h.id(), &id);
                 toggles.push(Toggled { harness: h.id().into(), skill: id.clone(), on, was_disabled });
                 self.reg.set_disabled(h.id(), &id, !on);
             }
         }
-        if !changes.is_empty() {
-            self.reg.last_action = Some(LastAction { label, changes, toggles });
-        }
-        self.finish(applied, failures)
     }
 
-    fn finish(&mut self, applied: usize, mut failures: Vec<Failure>) -> ApplyReport {
+    pub(crate) fn finish(&mut self, applied: usize, mut failures: Vec<Failure>) -> ApplyReport {
         if let Err(e) = self.reg.save(&self.env) {
             failures.push(Failure { harness: "Skills Control".into(), skill: String::new(), error: e.to_string() });
         }

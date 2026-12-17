@@ -1,6 +1,9 @@
 //! Harness adapters. Most harnesses are one generic [`Adapter`] configured
 //! by a [`Mechanism`]; the catalogue lists every harness of PRD §8.
 
+pub mod codex;
+pub mod gemini;
+pub mod opencode;
 pub mod plugins;
 
 use crate::env::Env;
@@ -16,20 +19,50 @@ use std::path::{Path, PathBuf};
 pub const PLUGIN_LOCK: &str = "Los plugins se activan enteros";
 
 /// How a harness disables a skill that lives in one of its read dirs.
-/// New native mechanisms (Phase 0: OpenCode, Codex, Gemini) are added here.
+/// Native mechanisms are the ones verified in Phase 0 (`docs/phase0.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mechanism {
     /// `"-~/<path>"` entries in the `skills` array of a Pi `settings.json`.
     PiExclusion { settings: PathBuf },
+    /// V2 `permissions` deny rule by skill name in OpenCode's
+    /// `opencode.json` (or `opencode.jsonc`); V1 `permission.skill` is read.
+    OpenCodeDeny { config: PathBuf },
+    /// `[[skills.config]] path = "<dir>/SKILL.md"`, `enabled = false` in
+    /// Codex's `config.toml`.
+    CodexConfig { config: PathBuf },
+    /// Skill name in `skills.disabled` of Gemini's `settings.json`.
+    GeminiDisabled { settings: PathBuf },
     /// Move the folder (or link) to `disabled/<harness>/<skill>` and back.
     MoveFolder,
 }
 
-/// Skills shipped inside the harness itself, shown locked.
+/// Skills shipped inside the harness itself: locked with `lock`, or
+/// toggled with the harness mechanism when `lock` is `None` (Codex `.system`).
 #[derive(Debug, Clone)]
 pub struct Builtins {
     pub dir: PathBuf,
-    pub reason: String,
+    pub lock: Option<String>,
+}
+
+/// What the harness configuration currently disables.
+enum Off {
+    Nothing,
+    /// Skill folders (Pi exclusions, Codex entries).
+    Paths(HashSet<PathBuf>),
+    /// Skill names (Gemini).
+    Names(HashSet<String>),
+    OpenCode(opencode::Rules),
+}
+
+impl Off {
+    fn is_off(&self, home: &Path, name: &str) -> bool {
+        match self {
+            Off::Nothing => false,
+            Off::Paths(p) => p.contains(home),
+            Off::Names(n) => n.contains(name),
+            Off::OpenCode(r) => r.denies(name),
+        }
+    }
 }
 
 /// A harness described by its folders, programs and mechanism.
@@ -149,16 +182,13 @@ impl Harness for Adapter {
     }
 
     fn list(&self, ctx: &Ctx) -> Result<Vec<SkillState>> {
-        let excluded = match &self.mechanism {
-            Mechanism::PiExclusion { settings } => self.exclusions(settings)?,
-            Mechanism::MoveFolder => HashSet::new(),
-        };
+        let off = self.off()?;
         let read_dirs = self.read_dirs();
         let mut out = Vec::new();
         for dir in &read_dirs {
             for s in scan_dir(dir) {
                 let home = s.path.clone();
-                let enabled = !excluded.contains(&home);
+                let enabled = !off.is_off(&home, &s.name);
                 out.push(self.entry(s, home, enabled, Source::Dir, None));
             }
         }
@@ -180,7 +210,8 @@ impl Harness for Adapter {
         if let Some(b) = &self.builtins {
             for s in scan_dir(&b.dir) {
                 let home = s.path.clone();
-                out.push(self.entry(s, home, true, Source::Builtin, Some(b.reason.clone())));
+                let enabled = b.lock.is_some() || !off.is_off(&home, &s.name);
+                out.push(self.entry(s, home, enabled, Source::Builtin, b.lock.clone()));
             }
         }
         if self.plugins {
@@ -199,7 +230,7 @@ impl Harness for Adapter {
         if let Some(reason) = &skill.lock {
             return Err(locked(reason));
         }
-        if skill.source != Source::Dir {
+        if matches!(skill.source, Source::Plugin { .. }) {
             return Err(locked(PLUGIN_LOCK));
         }
         let moved_out = skill.path != skill.home_path;
@@ -207,24 +238,43 @@ impl Harness for Adapter {
             if !on {
                 return Ok(Vec::new());
             }
-            // Already moved back by another harness in this action.
-            if !fsutil::exists(&skill.path) && fsutil::exists(&skill.home_path) {
-                return Ok(Vec::new());
+            let mut changes = Vec::new();
+            // Skipped when another harness already moved it back in this action.
+            if fsutil::exists(&skill.path) || !fsutil::exists(&skill.home_path) {
+                let change = Change::Moved {
+                    harness: self.id.clone(),
+                    skill: skill.id.clone(),
+                    from: skill.path.clone(),
+                    to: skill.home_path.clone(),
+                };
+                execute(ctx, &change)?;
+                changes.push(change);
             }
-            let change = Change::Moved {
-                harness: self.id.clone(),
-                skill: skill.id.clone(),
-                from: skill.path.clone(),
-                to: skill.home_path.clone(),
-            };
-            execute(ctx, &change)?;
-            let mut changes = vec![change];
-            // A Pi exclusion may also be in place for the restored folder.
-            if let Mechanism::PiExclusion { .. } = self.mechanism {
-                changes.extend(self.remove_exclusions(ctx, skill)?);
+            // A native disable may also be in place for the restored folder.
+            if self.mechanism != Mechanism::MoveFolder {
+                changes.extend(self.set_native(ctx, skill, true)?);
             }
             return Ok(changes);
         }
+        self.set_native(ctx, skill, on)
+    }
+}
+
+impl Adapter {
+    /// What the configuration disables now; an unknown shape is an error
+    /// that leaves the harness read-only.
+    fn off(&self) -> Result<Off> {
+        Ok(match &self.mechanism {
+            Mechanism::MoveFolder => Off::Nothing,
+            Mechanism::PiExclusion { settings } => Off::Paths(self.exclusions(settings)?),
+            Mechanism::CodexConfig { config } => Off::Paths(codex::disabled(&self.env, config)?),
+            Mechanism::GeminiDisabled { settings } => Off::Names(gemini::disabled(settings)?),
+            Mechanism::OpenCodeDeny { config } => Off::OpenCode(opencode::Rules::read(&opencode::config_file(config))?),
+        })
+    }
+
+    /// Applies the mechanism to a skill that is in its read dir.
+    fn set_native(&self, ctx: &Ctx, skill: &SkillState, on: bool) -> Result<Vec<Change>> {
         match &self.mechanism {
             Mechanism::MoveFolder => {
                 if on {
@@ -261,8 +311,89 @@ impl Harness for Adapter {
                 execute(ctx, &change)?;
                 Ok(vec![change])
             }
+            Mechanism::GeminiDisabled { settings } => {
+                // By name: one entry covers every same-name skill.
+                if gemini::disabled(settings)?.contains(&skill.name) != on {
+                    return Ok(Vec::new());
+                }
+                let change = Change::JsonArrayEntry {
+                    harness: self.id.clone(),
+                    file: settings.clone(),
+                    path: gemini::PATH.iter().map(|s| s.to_string()).collect(),
+                    entry: skill.name.clone(),
+                    added: !on,
+                };
+                execute(ctx, &change)?;
+                Ok(vec![change])
+            }
+            Mechanism::CodexConfig { config } => {
+                let skill_md = skill.home_path.join("SKILL.md");
+                let off = codex::disabled(&self.env, config)?.contains(&skill.home_path);
+                if off != on {
+                    return Ok(Vec::new());
+                }
+                if on && !codex::has_own_entry(&self.env, config, &skill_md)? {
+                    return Err(foreign_rule(config));
+                }
+                let change =
+                    Change::TomlSkillEntry { harness: self.id.clone(), file: config.clone(), skill_md, added: !on };
+                execute(ctx, &change)?;
+                Ok(vec![change])
+            }
+            Mechanism::OpenCodeDeny { config } => self.set_opencode(ctx, config, skill, on),
         }
     }
+
+    fn set_opencode(&self, ctx: &Ctx, config: &Path, skill: &SkillState, on: bool) -> Result<Vec<Change>> {
+        let file = opencode::config_file(config);
+        let rules = opencode::Rules::read(&file)?;
+        let name = &skill.name;
+        if rules.denies(name) != on {
+            return Ok(Vec::new());
+        }
+        let rule = |entry, added| Change::JsonArrayObject {
+            harness: self.id.clone(),
+            file: file.clone(),
+            path: vec!["permissions".into()],
+            entry,
+            added,
+        };
+        if !on {
+            let change = rule(opencode::deny_rule(name), true);
+            execute(ctx, &change)?;
+            return Ok(vec![change]);
+        }
+        // A wildcard deny is the user's own rule: not ours to remove.
+        if rules.v1_wildcard_deny(name) {
+            return Err(foreign_rule(&file));
+        }
+        let mut changes = Vec::new();
+        for entry in rules.v2_denies(name) {
+            let change = rule(entry, false);
+            execute(ctx, &change)?;
+            changes.push(change);
+        }
+        if rules.v1_own_deny(name) {
+            let change = Change::JsonValue {
+                harness: self.id.clone(),
+                file: file.clone(),
+                path: vec!["permission".into(), "skill".into(), name.clone()],
+                before: Some(serde_json::Value::String("deny".into())),
+                after: None,
+            };
+            execute(ctx, &change)?;
+            changes.push(change);
+        }
+        Ok(changes)
+    }
+}
+
+/// The skill is disabled by a rule this app did not write.
+fn foreign_rule(file: &Path) -> crate::Error {
+    crate::Error::Message(format!(
+        "{}: la desactiva una regla que no es de Skills Control; cámbiala a mano",
+        file.display()
+    ))
 }
 
 impl Adapter {
@@ -345,26 +476,27 @@ pub fn catalogue(env: &Env) -> Vec<Box<dyn Harness>> {
     let mut gentle = Adapter::new(env, "gentle-shell", "Gentle Shell", &["gentle-shell"], &["~/.gentle-shell/agent/skills"], &[AGENTS], pi("~/.gentle-shell/agent/settings.json"));
     gentle.builtins = gentle_builtin_dir(env).map(|dir| Builtins {
         dir,
-        reason: "Viene de serie con Gentle Shell; no se puede desactivar".into(),
+        lock: Some("Viene de serie con Gentle Shell; no se puede desactivar".into()),
     });
     let mut claude = Adapter::new(env, "claude", "Claude Code", &["claude"], &["~/.claude/skills"], &[], mv());
     claude.plugins = true;
-    let mut codex = Adapter::new(env, "codex", "Codex", &["codex"], &["~/.codex/skills"], &[AGENTS], mv());
-    codex.builtins = Some(Builtins {
-        dir: env.expand("~/.codex/skills/.system"),
-        reason: "Viene de serie con Codex; no se puede desactivar".into(),
-    });
+    let codex_cfg = Mechanism::CodexConfig { config: env.expand("~/.codex/config.toml") };
+    let mut codex = Adapter::new(env, "codex", "Codex", &["codex"], &["~/.codex/skills"], &[AGENTS], codex_cfg);
+    // Phase 0: `.system` built-ins can be disabled like any other skill.
+    codex.builtins = Some(Builtins { dir: env.expand("~/.codex/skills/.system"), lock: None });
+    let opencode = Mechanism::OpenCodeDeny { config: env.expand("~/.config/opencode/opencode.json") };
+    let gemini = Mechanism::GeminiDisabled { settings: env.expand("~/.gemini/settings.json") };
     let list: Vec<Adapter> = vec![
         gentle,
         Adapter::new(env, "pi", "Pi", &["pi"], &["~/.pi/agent/skills"], &[AGENTS], pi("~/.pi/agent/settings.json")),
         claude,
-        Adapter::new(env, "opencode", "OpenCode", &["opencode"], &["~/.config/opencode/skills"], &["~/.claude/skills", AGENTS], mv()),
+        Adapter::new(env, "opencode", "OpenCode", &["opencode"], &["~/.config/opencode/skills", "~/.config/opencode/skill"], &["~/.claude/skills", AGENTS], opencode),
         codex,
-        Adapter::new(env, "gemini", "Gemini", &["gemini"], &["~/.gemini/skills"], &[AGENTS], mv()),
+        Adapter::new(env, "gemini", "Gemini", &["gemini"], &["~/.gemini/skills"], &[AGENTS], gemini),
         Adapter::new(env, "qwen", "Qwen", &["qwen"], &["~/.qwen/skills"], &[AGENTS], mv()),
         Adapter::new(env, "copilot", "Copilot", &["copilot"], &["~/.copilot/skills"], &[AGENTS], mv()),
         Adapter::new(env, "kiro", "Kiro", &["kiro-cli", "kiro"], &["~/.kiro/skills"], &[], mv()),
-        Adapter::new(env, "trae", "Trae", &["trae"], &["~/.trae/skills"], &[], mv()),
+        Adapter::new(env, "trae", "Trae", &["trae"], &["~/.trae/skills", "~/.trae-cn/skills"], &[AGENTS], mv()),
         Adapter::new(env, "windsurf", "Windsurf", &["windsurf"], &["~/.codeium/windsurf/skills"], &[], mv()),
         Adapter::new(env, "antigravity", "Antigravity", &["antigravity"], &["~/.gemini/antigravity/skills", "~/.gemini/antigravity-cli/skills"], &[], mv()),
     ];

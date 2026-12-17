@@ -55,7 +55,18 @@ Adapters are mostly one generic struct configured by a mechanism:
 | `PiExclusion { settings }` | add `"-~/<path>"` to `skills` array | remove matching `-` entries | Gentle Shell, Pi |
 | `MoveFolder` | move folder/link to `disabled/<harness>/<skill>` | move it back (conflict → ask, RS-03) | Claude Code and every harness without a verified mechanism |
 | `ClaudePlugin` | `enabledPlugins["p@m"] = false` | `= true` | Claude Code plugins (whole plugin only) |
-| `OpenCodeDeny`, `CodexConfig`, `GeminiDisabled` | per Phase 0 (`docs/phase0.md`) | | |
+| `OpenCodeDeny { config }` | append `{"action":"skill","resource":"<name>","effect":"deny"}` to `permissions` of `~/.config/opencode/opencode.json` (`opencode.jsonc` when only that exists) | remove those rules, and a V1 `permission.skill.<name> = "deny"` | OpenCode |
+| `CodexConfig { config }` | append `[[skills.config]]` `path = "<abs dir>/SKILL.md"`, `enabled = false` to `~/.codex/config.toml` (`toml_edit`) | remove entries of exactly that shape | Codex, `.system` built-ins included (toggleable) |
+| `GeminiDisabled { settings }` | add the name to `skills.disabled` of `~/.gemini/settings.json` | remove it | Gemini |
+
+OpenCode and Gemini disable by **name** (`SKILL.md` `name`): every same-name skill in any
+of their read dirs shares one state. Pi/Gentle Shell and Codex disable by **path**. A
+disable rule the app did not write (OpenCode `*`/global V1 deny, a Codex entry with extra
+keys) is read as disabled; enabling it is a reported failure (the user's rule is kept).
+An unknown config shape makes the harness read-only (`readOnly`, `Error::Format`).
+
+Read dirs: OpenCode `~/.config/opencode/{skills,skill}`, `~/.claude/skills`, `~/.agents/skills`;
+Trae `~/.trae/skills`, `~/.trae-cn/skills`, `~/.agents/skills` (`docs/phase0.md`).
 
 `Change` is serialisable and self-describing so undo works after a restart:
 
@@ -64,12 +75,14 @@ enum Change {
     Moved { harness, skill, from: PathBuf, to: PathBuf },
     JsonArrayEntry { harness, file: PathBuf, path: Vec<String>, entry: String, added: bool },
     JsonValue { harness, file, path: Vec<String>, before: Option<serde_json::Value>, after: Option<serde_json::Value> },
-    // TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool }  — added with CodexConfig (T5)
+    JsonArrayObject { harness, file, path: Vec<String>, entry: serde_json::Value, added: bool },  // OpenCode rule
+    TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool },                           // Codex entry
 }
 ```
 
 `revert` applies the inverse edit (never restores a whole file, RS-04). Serialised with
-`"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`). Config writes refuse a read-only
+`"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`, `jsonArrayObject`, `tomlSkillEntry`);
+`Change::subject()` names the skill for labels and failures. Config writes refuse a read-only
 file (the user's choice) and report it (RF-10).
 
 `ClaudePlugin` lives in `adapters/plugins.rs`: plugin skills are listed by the Claude Code

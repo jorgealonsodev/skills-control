@@ -32,13 +32,15 @@ fn gentle_builtins_are_locked_with_reason_crit5() {
 }
 
 #[test]
-fn codex_system_skills_are_locked() {
+fn codex_system_skills_are_builtin_but_toggleable() {
+    // Phase 0 (docs/phase0.md): Codex's own `.system` skills can be disabled.
     let h = Home::new();
     h.skill("~/.codex/skills/.system", "sys", "System.");
     h.skill("~/.codex/skills", "own", "Own.");
     let mut e = h.checked(&["codex"]);
     let o = e.overview(None);
-    assert_eq!(row(&o, "sys").tick, Tick::Locked);
+    assert_eq!(row(&o, "sys").tick, Tick::On);
+    assert_eq!(row(&o, "sys").lock_reason, None);
     assert_eq!(group_of(&o, "sys").kind, "builtin");
     assert_eq!(row(&o, "own").tick, Tick::On);
 }

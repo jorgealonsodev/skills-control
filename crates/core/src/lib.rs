@@ -12,6 +12,7 @@ pub mod harness;
 pub mod jsonedit;
 pub mod registry;
 pub mod skill;
+pub mod snapshot;
 
 pub use env::Env;
 pub use error::{Error, Result};

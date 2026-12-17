@@ -95,14 +95,41 @@ pub enum Change {
         before: Option<serde_json::Value>,
         after: Option<serde_json::Value>,
     },
+    /// A JSON value (e.g. an OpenCode permission rule object) added to (or
+    /// removed from) the array at `path`.
+    #[serde(rename_all = "camelCase")]
+    JsonArrayObject { harness: String, file: PathBuf, path: Vec<String>, entry: serde_json::Value, added: bool },
+    /// A Codex `[[skills.config]]` entry `path = skill_md`, `enabled = false`.
+    #[serde(rename_all = "camelCase")]
+    TomlSkillEntry { harness: String, file: PathBuf, skill_md: PathBuf, added: bool },
 }
 
 impl Change {
+    /// What the change is about, for action labels (skill name or entry).
+    pub fn subject(&self) -> String {
+        match self {
+            Change::Moved { skill, .. } => skill.clone(),
+            Change::JsonArrayEntry { entry, .. } => entry.clone(),
+            Change::JsonValue { path, .. } => path.last().cloned().unwrap_or_default(),
+            Change::JsonArrayObject { entry, .. } => match entry.get("resource").and_then(|r| r.as_str()) {
+                Some(r) => r.to_string(),
+                None => entry.to_string(),
+            },
+            Change::TomlSkillEntry { skill_md, .. } => skill_md
+                .parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
     pub fn harness(&self) -> &str {
         match self {
             Change::Moved { harness, .. }
             | Change::JsonArrayEntry { harness, .. }
-            | Change::JsonValue { harness, .. } => harness,
+            | Change::JsonValue { harness, .. }
+            | Change::JsonArrayObject { harness, .. }
+            | Change::TomlSkillEntry { harness, .. } => harness,
         }
     }
 
@@ -115,6 +142,12 @@ impl Change {
             }
             Change::JsonValue { harness, file, path, before, after } => {
                 Change::JsonValue { harness, file, path, before: after, after: before }
+            }
+            Change::JsonArrayObject { harness, file, path, entry, added } => {
+                Change::JsonArrayObject { harness, file, path, entry, added: !added }
+            }
+            Change::TomlSkillEntry { harness, file, skill_md, added } => {
+                Change::TomlSkillEntry { harness, file, skill_md, added: !added }
             }
         }
     }
@@ -183,10 +216,23 @@ pub fn execute(ctx: &Ctx, change: &Change) -> Result<()> {
             })
             .map(|_| ())
         }
+        Change::JsonArrayObject { file, path, entry, added, .. } => {
+            let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+            fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| {
+                crate::adapters::opencode::array_object_edit(text, &keys, entry, *added, file)
+            })
+            .map(|_| ())
+        }
+        Change::TomlSkillEntry { file, skill_md, added, .. } => {
+            fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| {
+                crate::adapters::codex::edit(ctx.env, text, skill_md, *added, file)
+            })
+            .map(|_| ())
+        }
     }
 }
 
-fn json_to_cst(v: &serde_json::Value) -> jsonedit::Value {
+pub(crate) fn json_to_cst(v: &serde_json::Value) -> jsonedit::Value {
     use jsonedit::Value as V;
     match v {
         serde_json::Value::Null => V::Null,
