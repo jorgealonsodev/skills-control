@@ -64,17 +64,39 @@ impl Env {
         }
     }
 
-    /// First executable named `program` on the search path.
+    /// First executable named `program` on the search path, then in the
+    /// per-user install folders a desktop-launched app does not get in its
+    /// PATH (they are added by `.bashrc`): nvm (newest Node first), opencode,
+    /// bun, pnpm, volta, npm-global, ~/.local/bin, cargo and linuxbrew.
     pub fn which(&self, program: &str) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
-        let path = self.path.as_ref()?;
-        std::env::split_paths(path)
-            .map(|dir| dir.join(program))
-            .find(|candidate| {
-                std::fs::metadata(candidate)
-                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false)
+        let from_path = self.path.iter().flat_map(std::env::split_paths);
+        from_path.chain(self.user_bin_dirs()).map(|dir| dir.join(program)).find(|candidate| {
+            std::fs::metadata(candidate)
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+    }
+
+    fn user_bin_dirs(&self) -> Vec<PathBuf> {
+        let h = &self.home;
+        let mut nvm: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(h.join(".nvm/versions/node"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let version = name.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect();
+                (version, e.path().join("bin"))
             })
+            .collect();
+        nvm.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut dirs: Vec<PathBuf> = nvm.into_iter().map(|(_, d)| d).collect();
+        for rel in [".opencode/bin", ".bun/bin", ".local/share/pnpm", ".volta/bin", ".npm-global/bin", ".local/bin", ".cargo/bin"] {
+            dirs.push(h.join(rel));
+        }
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        dirs
     }
 
     pub fn disabled_dir(&self) -> PathBuf {
@@ -101,5 +123,39 @@ mod tests {
         assert_eq!(env.expand("/abs"), PathBuf::from("/abs"));
         assert_eq!(env.tilde(Path::new("/h/.claude/skills")), "~/.claude/skills");
         assert_eq!(env.tilde(Path::new("/other")), "/other");
+    }
+
+    fn exe(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Apps opened from the desktop menu do not get the PATH that `.bashrc`
+    /// builds (nvm, opencode…): programs installed there must still be found.
+    #[test]
+    fn which_finds_per_user_installs_outside_path() {
+        let t = tempfile::tempdir().unwrap();
+        let mut env = Env::for_home(t.path());
+        env.path = Some(t.path().join("empty-bin").into_os_string());
+        exe(&t.path().join(".nvm/versions/node/v22.0.0/bin/codex"));
+        exe(&t.path().join(".opencode/bin/opencode"));
+        assert_eq!(env.which("codex"), Some(t.path().join(".nvm/versions/node/v22.0.0/bin/codex")));
+        assert_eq!(env.which("opencode"), Some(t.path().join(".opencode/bin/opencode")));
+        assert_eq!(env.which("missing"), None);
+    }
+
+    #[test]
+    fn path_wins_over_per_user_dirs_and_newest_nvm_first() {
+        let t = tempfile::tempdir().unwrap();
+        let mut env = Env::for_home(t.path());
+        exe(&t.path().join("bin/codex"));
+        exe(&t.path().join(".nvm/versions/node/v9.0.0/bin/gemini"));
+        exe(&t.path().join(".nvm/versions/node/v22.1.0/bin/gemini"));
+        env.path = Some(t.path().join("bin").into_os_string());
+        exe(&t.path().join(".nvm/versions/node/v22.0.0/bin/codex"));
+        assert_eq!(env.which("codex"), Some(t.path().join("bin/codex")));
+        assert_eq!(env.which("gemini"), Some(t.path().join(".nvm/versions/node/v22.1.0/bin/gemini")));
     }
 }
