@@ -76,6 +76,10 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
 /// When `backup_dir` is given and the file exists, a copy of the previous
 /// version is kept there first, with the same permissions (RS-05, RS-06).
 pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> Result<()> {
+    // A read-only file is the user's choice: never replace it behind their back.
+    if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(Error::io(path, std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+    }
     let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
     if let (Some(dir), true) = (backup_dir, path.exists()) {
         create_private_dir(dir)?;

@@ -37,7 +37,8 @@ pub trait Harness: Send + Sync {
     fn detect(&self) -> Detection;                // dir exists? program on PATH?
     fn read_dirs(&self) -> Vec<PathBuf>;          // every folder it reads (shared ones too)
     fn list(&self, ctx: &Ctx) -> Result<Vec<SkillState>>;
-    fn can_toggle(&self, skill: &SkillState) -> Toggle;   // Allowed | Locked(reason)
+    fn disables_by_moving(&self) -> bool;         // default false; MoveFolder → true (RF-13)
+    fn can_toggle(&self, skill: &SkillState) -> Toggle;   // Allowed | Locked(reason); default from skill.lock
     fn set_enabled(&self, ctx: &Ctx, skill: &SkillState, on: bool) -> Result<Vec<Change>>;
     fn revert(&self, ctx: &Ctx, change: &Change) -> Result<()>;
 }
@@ -63,11 +64,17 @@ enum Change {
     Moved { harness, skill, from: PathBuf, to: PathBuf },
     JsonArrayEntry { harness, file: PathBuf, path: Vec<String>, entry: String, added: bool },
     JsonValue { harness, file, path: Vec<String>, before: Option<serde_json::Value>, after: Option<serde_json::Value> },
-    TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool },
+    // TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool }  — added with CodexConfig (T5)
 }
 ```
 
-`revert` applies the inverse edit (never restores a whole file, RS-04).
+`revert` applies the inverse edit (never restores a whole file, RS-04). Serialised with
+`"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`). Config writes refuse a read-only
+file (the user's choice) and report it (RF-10).
+
+`ClaudePlugin` lives in `adapters/plugins.rs`: plugin skills are listed by the Claude Code
+harness with `lock = "Los plugins se activan enteros"`; `Engine::set_plugin` writes
+`enabledPlugins["name@marketplace"]` as a `JsonValue` change.
 
 ### Shared folders
 
@@ -83,7 +90,8 @@ All types are `Serialize` (camelCase) and are the JSON contract of the UI.
 
 ```rust
 Engine::new(env: Env) -> Result<Engine>
-engine.overview(query: Option<&str>) -> Overview
+Engine::with_harnesses(env: Env, harnesses: Vec<Box<dyn Harness>>) -> Result<Engine>  // tests
+engine.overview(query: Option<&str>) -> Overview   // &mut self: the query is reused by later reports
 engine.set_checked(ids: &[String]) -> Result<Overview>
 engine.plan(skills: &[String], on: bool) -> Plan
 engine.apply(skills: &[String], on: bool) -> ApplyReport
@@ -99,7 +107,7 @@ type Overview = {
   harnesses: { id: string; label: string; dir: string; dirExists: boolean;
                program: string | null; checked: boolean; readOnly: string | null }[];
   groups: Group[];
-  returned: { skill: string; harness: string }[];   // RF-15 banner
+  returned: { skill: string; harness: string }[];   // RF-15 banner; harness = label
 };
 type Group = { key: string; label: string; kind: "builtin"|"plugin"|"gentle-ai"|"repo"|"own";
   plugin: string | null; tick: Tick; enabled: number; total: number; rows: Row[] };
@@ -109,11 +117,37 @@ type Row = { id: string; name: string; summary: string; tick: Tick;
   lockReason: string | null;   // tooltip when locked
   note: string | null;         // e.g. same name as a gentle-ai skill, different content
   otherOrigins: string[] };
-type Plan = { warnings: string[] };            // RF-13: shared-folder effects
-type ApplyReport = { applied: number; failures: { harness: string; skill: string; error: string }[];
+type Plan = { warnings: string[] };            // RF-13: shared-folder effects (only when disabling)
+type ApplyReport = { applied: number;          // (harness, skill) pairs switched / changes undone
+  failures: { harness: string; skill: string; error: string }[];   // harness = label
   notice: string; overview: Overview };       // RF-10, RF-12
 ```
 
 Tick rule (PRD §5): `on` → apply `on=false`; `off` and `mixed` → apply `on=true`; `locked` → nothing.
 `overview` only considers checked harnesses (RF-04); a row's tick only counts the
 checked harnesses that have the skill and allow toggling.
+
+## Snapshot API (PRD §6 RF-17…RF-24)
+
+```rust
+engine.snapshots() -> Result<Vec<SnapshotInfo>>                 // newest first, only verified ones (RS-08)
+engine.snapshot_create(name: Option<&str>) -> Result<SnapshotInfo>
+engine.snapshot_diff(id: &str) -> Result<SnapshotDiff>
+engine.snapshot_restore(id: &str, mode: RestoreMode, harnesses: &[String]) -> Result<ApplyReport>
+engine.snapshot_delete(id: &str) -> Result<()>
+```
+
+```ts
+type SnapshotInfo = { id: string; name: string; createdAt: string; automatic: boolean; skillCount: number };
+type Item = { skill: string; harness: string };
+type SnapshotDiff = { enable: Item[]; disable: Item[]; missing: Item[]; modified: Item[]; newSince: Item[] };
+type RestoreMode = "ticks" | "full";
+```
+
+Storage: `~/.local/share/skills-control/snapshots/<id>.tar.zst` (0600, dir 0700), written to a
+temporary name and renamed only after it has been re-read and verified. The archive holds
+`manifest.json` (format version, name, date, automatic flag, every harness detected with each
+skill's state and path, Claude plugins' enabled flags, SHA-256 of every stored file) and
+`blobs/<sha256>` with each file once (dedup across harnesses). Symlinks are recorded as links
+plus a copy of their content (RS-09). Configuration files are never stored whole (RS-07).
+Restore always creates an automatic snapshot first and keeps the 5 newest automatic ones (RF-22).

@@ -150,7 +150,7 @@ mod tests {
         assert!(out.find("skills").unwrap() < out.find("\"z\"").unwrap());
         assert!(out.contains("\"-~/b\""));
         let back = array_remove(&out, &["skills"], Path::new(F), |s| s == "-~/b").unwrap();
-        assert_eq!(back.replace([' ', '\n'], ""), src.replace([' ', '\n'], "").replace("//keepme", "//keepme"));
+        assert_eq!(back.replace([' ', '\n'], ""), src.replace([' ', '\n'], ""));
         assert!(back.contains("// keep me"));
     }
 
