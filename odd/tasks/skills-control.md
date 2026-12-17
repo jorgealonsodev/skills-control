@@ -33,7 +33,8 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T6 | S5, S8, S12(9–12) | worker mxruzwe9; docs/snapshots.md | done | 4141220 |
 | T7 | S4, S10, S12(4) | returned warning in core (tests/returned.rs) + UI banner; `npx tauri build` → .deb 4 MB + AppImage 81 MB, .desktop/icons checked | done | 44a51b8, 178d4b4 |
 | T8 | S8, S3, S12(2,8) | worker mxrvwtz4: B1 symlinked configs, B2 conflict dialog, review/verify advisories; 110 tests | done | a98d615, 8350bed |
-| T9 | S8, S3 | review advisories round 2 (review-172f94370e29fc2e): R1-001, R4-003, R4-001/R3-003, R3-002, R1-002/R3-001/R4-002, R3-004/R4-004, R3-005 | running | |
+| T9 | S8, S3 | review advisories round 2 (review-172f94370e29fc2e), worker mxrwe3va; 117 tests | done | 46eaa2e |
+| T10 | S5, S8 (RS-01) | automatic "Estado inicial" snapshot on first run, never auto-pruned (after T9) | todo | |
 
 ## Log
 
@@ -49,3 +50,4 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 - L10 (evidence): native review of 430767b approved (lineage review-1dddba030a09d838; 6 advisory findings: legacy `before` dropped on resave, missing-file restore dropped, silent backup loss, coverage gaps). Whole-branch review impossible (lens_context_budget_exceeded). Independent verify (Risk item 1): FAIL — B1 symlinked config replaced by regular file (fsutil atomic_write), B2 RS-03 conflict never asks (silent applied=0). Advisories: A1 cross-device partial copy, A2 check/rename race, A3 full restore replaces symlink target, A4 undo resets toggles of failed reverts; clippy needs ui/dist. Fix delegated as T8.
 - L11 (decision): B2 design accepted (row note + conflict report on click + resolve_conflict Current/Disabled, undoable). A2 (check/rename race) left as known limit.
 - L12 (evidence): T8 slice native review approved (review-172f94370e29fc2e) with 11 advisories; data-safety ones taken as T9.
+- L13 (user): "igual deberia tener una base de datos propia sqlite, para guardar las skills, para que no se pierdan" → decision: no SQLite (duplicates snapshot content, breaks PRD §10 `.tar.zst` design, adds a second source of truth); gap addressed instead by T10: automatic initial snapshot on first run, kept forever. SQLite remains possible later as a history index over snapshots.
