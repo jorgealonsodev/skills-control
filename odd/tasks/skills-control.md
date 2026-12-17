@@ -25,10 +25,10 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| T1 | S11, S7 | worker mxrudlbe → `docs/phase0.md`, PRD §8 updated | running | |
-| T2 | S1, S6, S9, S8 | base inline (7b459b7: env, skill, fsutil, jsonedit); rest worker mxrufrz4 | running | 7b459b7 |
-| T3 | S3, S7, S8, S12(1,2,3,5,6,7,8) | worker mxrufrz4 (with T2): adapters, engine, undo | running | |
-| T4 | S2, S3, S10 | worker mxrufrz5: ui/ frontend vs docs/architecture.md contract; then src-tauri wiring | running | |
+| T1 | S11, S7 | worker mxrudlbe → `docs/phase0.md`, PRD §8 updated | done | 186a136 |
+| T2 | S1, S6, S9, S8 | base inline + workers mxrufrz4/mxruugui; 39 tests, clippy clean | done | 7b459b7, 2e75d97 |
+| T3 | S3, S7, S8, S12(1,2,3,5,6,7,8) | workers mxrufrz4/mxruugui: adapters, engine, undo | done | 2e75d97 |
+| T4 | S2, S3, S10 | frontend done by worker mxrufrz5 (Playwright vs mock, tsc strict); src-tauri wiring pending core | partial | 1697df7 |
 | T5 | S7, S11 | inline: OpenCode, Codex, Gemini, move-folder adapters | todo | |
 | T6 | S5, S8, S12(9–12) | inline: snapshots create/diff/restore/delete | todo | |
 | T7 | S4, S10, S12(4) | inline: returned-skills warning, `.deb` + AppImage | todo | |
@@ -40,3 +40,5 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 - L3 (user): "para hacer pruebas crea un grupo de test o algo, de momento no toques las reales" → tests use a fake home; the app honours `SKILLS_CONTROL_HOME` (sandbox) and ships a script that creates a `skills-control-test-*` group there. Phase 0 probes only dummy `skills-control-test-*` skills and removes them afterwards; real skills are never toggled.
 - L4 (user): "No me preguntes por nada hasta finalizar el desarrollo, importante no toques las skills que estan en funcionamiento" → no questions until done; Phase 0 probes run harness CLIs with `HOME` pointed at a temp sandbox, never the real config or real skills.
 - L5 (decision): context backstop reached → T1, T2/T3 core and T4 frontend delegated to parallel workers with disjoint surfaces; `docs/architecture.md` is the binding core/UI contract. Slice boundary: 7b459b7 (base, 746 lines incl. tests/doc).
+- L6 (evidence): core worker mxrufrz4 stalled (huge tool call) after writing engine/adapters without tests; resumed as mxruugui with small-file tests. UI worker: `harness` fields in Item/returned/failures accepted as id or label; core must document which.
+- L7 (decision, Phase 0): native mechanisms for Gentle Shell/Pi (exclusion), OpenCode (V2 `permissions` deny by name), Codex (`[[skills.config]] path=<SKILL.md> enabled=false`, `.system` toggleable), Gemini (direct edit `skills.disabled`), Claude plugins (`enabledPlugins`). MoveFolder for Claude skills, Qwen, Copilot, Kiro, Trae, Windsurf, Antigravity. OpenCode also reads `~/.config/opencode/skill`; Trae reads `~/.agents/skills` and `~/.trae-cn`.
