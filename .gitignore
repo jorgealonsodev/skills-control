@@ -1,0 +1,5 @@
+.codegraph/
+target/
+node_modules/
+dist/
+src-tauri/gen/
