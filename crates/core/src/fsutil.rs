@@ -74,20 +74,23 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
 
 /// Writes `contents` to `path` atomically, keeping the file's permissions.
 /// When `backup_dir` is given and the file exists, a copy of the previous
-/// version is kept there first, with the same permissions (RS-05, RS-06).
-pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> Result<()> {
+/// version is kept there first, with the same permissions (RS-05, RS-06),
+/// and its path is returned.
+pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> Result<Option<PathBuf>> {
     // A read-only file is the user's choice: never replace it behind their back.
     if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(Error::io(path, std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
     }
     let mode = fs::metadata(path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
+    let mut kept = None;
     if let (Some(dir), true) = (backup_dir, path.exists()) {
         create_private_dir(dir)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
-        let backup = dir.join(format!("{name}.{stamp}"));
+        let backup = free_path(dir, &format!("{name}.{stamp}"));
         fs::copy(path, &backup).map_err(|e| Error::io(&backup, e))?;
         fs::set_permissions(&backup, fs::Permissions::from_mode(mode)).map_err(|e| Error::io(&backup, e))?;
+        kept = Some(backup);
     }
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
@@ -108,29 +111,45 @@ pub fn atomic_write(path: &Path, contents: &str, backup_dir: Option<&Path>) -> R
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         Error::io(path, e)
-    })
+    })?;
+    Ok(kept)
+}
+
+/// Outcome of [`edit_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    Unchanged,
+    /// Written; `backup` is the copy of the previous version, if one was kept.
+    Written { backup: Option<PathBuf> },
+}
+
+impl Edit {
+    pub fn changed(&self) -> bool {
+        matches!(self, Edit::Written { .. })
+    }
 }
 
 /// Reads `path` (empty string when missing), applies `edit`, and writes the
 /// result atomically. If the file changed on disk while editing, it is read
 /// again and `edit` re-applied, so a harness rewriting its own config is not
-/// overwritten with stale content (RS-05). Returns whether anything changed.
+/// overwritten with stale content (RS-05). Returns whether anything changed
+/// and where the previous version was backed up.
 pub fn edit_file(
     path: &Path,
     backup_dir: Option<&Path>,
     mut edit: impl FnMut(&str) -> Result<String>,
-) -> Result<bool> {
+) -> Result<Edit> {
     for _ in 0..3 {
         let before = read_optional(path)?;
         let after = edit(&before)?;
         if after == before {
-            return Ok(false);
+            return Ok(Edit::Unchanged);
         }
         if read_optional(path)? != before {
             continue;
         }
-        atomic_write(path, &after, backup_dir)?;
-        return Ok(true);
+        let backup = atomic_write(path, &after, backup_dir)?;
+        return Ok(Edit::Written { backup });
     }
     Err(Error::Message(format!("{} cambia mientras se edita", path.display())))
 }
@@ -182,11 +201,12 @@ mod tests {
         let f = t.path().join("settings.json");
         fs::write(&f, "old").unwrap();
         fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
-        atomic_write(&f, "new", Some(&t.path().join("bk"))).unwrap();
+        let kept = atomic_write(&f, "new", Some(&t.path().join("bk"))).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "new");
         assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
         let backups: Vec<_> = fs::read_dir(t.path().join("bk")).unwrap().flatten().collect();
         assert_eq!(backups.len(), 1);
+        assert_eq!(kept.as_deref(), Some(backups[0].path().as_path()));
         assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), "old");
         assert_eq!(backups[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
@@ -196,8 +216,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let f = t.path().join("c");
         fs::write(&f, "x").unwrap();
-        assert!(!edit_file(&f, None, |s| Ok(s.to_string())).unwrap());
-        assert!(edit_file(&f, None, |s| Ok(format!("{s}y"))).unwrap());
+        assert_eq!(edit_file(&f, None, |s| Ok(s.to_string())).unwrap(), Edit::Unchanged);
+        assert!(edit_file(&f, None, |s| Ok(format!("{s}y"))).unwrap().changed());
         assert_eq!(fs::read_to_string(&f).unwrap(), "xy");
     }
 }

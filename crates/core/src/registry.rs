@@ -62,7 +62,8 @@ impl Registry {
     pub fn save(&self, env: &Env) -> Result<()> {
         fsutil::create_private_dir(&env.state_dir)?;
         let text = serde_json::to_string_pretty(self).map_err(|e| Error::Message(e.to_string()))?;
-        fsutil::atomic_write(&env.state_file(), &(text + "\n"), None)
+        fsutil::atomic_write(&env.state_file(), &(text + "\n"), None)?;
+        Ok(())
     }
 
     /// Keeps moved-folder records in step with a change done on disk.

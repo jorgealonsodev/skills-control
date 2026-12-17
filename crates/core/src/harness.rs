@@ -95,14 +95,40 @@ pub struct Created {
     pub restore: Option<Restore>,
 }
 
-/// The file before an add, written back by its inverse only while the file
-/// is still exactly what the add wrote (nobody else changed it, RS-04).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Where the file before an add was backed up, written back by its inverse
+/// only while the file is still exactly what the add wrote (nobody else
+/// changed it, RS-04) and the backup is still that previous version. The
+/// contents themselves never go to state.json: they may hold tokens (RS-06,
+/// RS-07).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Restore {
-    pub before: String,
+    /// Previous text, as saved by older versions; read, never written again.
+    #[serde(default, skip_serializing)]
+    pub before: Option<String>,
+    /// Copy of the previous version in `config-backups`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<PathBuf>,
+    /// SHA-256 (hex) of the file right before the add.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub before_sha256: String,
     /// SHA-256 (hex) of the file right after the add.
     pub after_sha256: String,
+}
+
+impl Restore {
+    /// The previous text, if the file is still what the add wrote (`now`)
+    /// and the backup still holds what was there before.
+    fn previous(&self, now: &str) -> Option<String> {
+        if sha256(now) != self.after_sha256 {
+            return None;
+        }
+        if let Some(before) = &self.before {
+            return Some(before.clone());
+        }
+        let text = std::fs::read_to_string(self.backup.as_ref()?).ok()?;
+        (sha256(&text) == self.before_sha256).then_some(text)
+    }
 }
 
 fn sha256(text: &str) -> String {
@@ -367,24 +393,36 @@ fn edit_config(
     if added {
         let file_missing = !fsutil::exists(file);
         let mut rec = Created::default();
-        fsutil::edit_file(file, Some(&backup), |text| {
+        let edit = fsutil::edit_file(file, Some(&backup), |text| {
             rec = Created { from: format.missing_from(text, file)?, file: file_missing, restore: None };
             let out = op(text, true)?;
             if out != text {
                 let back = remove(&out, &rec)?;
                 let same = back == text || (file_missing && format.blank(&back));
                 if !same {
-                    rec.restore = Some(Restore { before: text.to_string(), after_sha256: sha256(&out) });
+                    rec.restore = Some(Restore {
+                        before_sha256: sha256(text),
+                        after_sha256: sha256(&out),
+                        ..Restore::default()
+                    });
                 }
             }
             Ok(out)
         })?;
+        // Without a backup copy there is nothing to restore from.
+        rec.restore = match (rec.restore.take(), edit) {
+            (Some(r), fsutil::Edit::Written { backup: Some(b) }) => Some(Restore { backup: Some(b), ..r }),
+            _ => None,
+        };
         return Ok(rec);
     }
-    let changed = fsutil::edit_file(file, Some(&backup), |text| match &created.restore {
-        Some(r) if sha256(text) == r.after_sha256 => Ok(r.before.clone()),
-        _ => remove(text, created),
-    })?;
+    let changed = fsutil::edit_file(file, Some(&backup), |text| {
+        match created.restore.as_ref().and_then(|r| r.previous(text)) {
+            Some(before) => Ok(before),
+            None => remove(text, created),
+        }
+    })?
+    .changed();
     if changed && created.file && format.blank(&fsutil::read_optional(file)?) {
         std::fs::remove_file(file).map_err(|e| Error::io(file, e))?;
     }

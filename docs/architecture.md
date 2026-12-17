@@ -81,7 +81,7 @@ enum Change {
 struct Created {                 // filled by `execute` when adding; `#[serde(default)]`, omitted when empty
     from: Option<usize>,         // path[from..] did not exist (Codex: 0 = `skills`, 1 = `skills.config`)
     file: bool,                  // the config file did not exist
-    restore: Option<Restore>,    // { before, afterSha256 }: only when removal would not give the old bytes back
+    restore: Option<Restore>,    // { backup, beforeSha256, afterSha256 }: only when removal would not give the old bytes back
 }
 ```
 
@@ -89,9 +89,13 @@ struct Created {                 // filled by `execute` when adding; `#[serde(de
 then the containers that add created (`from`) if they are empty, and deletes the file if the
 add created it and only an empty document is left; containers that already existed (e.g. a
 user's `"skills": []`) stay. When the writer reformatted the file (a one-line JSON object made
-multi-line, a final newline added to TOML), `restore` keeps the previous bytes and they are
-written back only while the file's SHA-256 is still exactly what the add wrote; otherwise the
-entry-level inverse runs, so edits made by others are kept (RS-04). Disable + undo therefore
+multi-line, a final newline added to TOML), `restore` points at the copy of the previous
+version that the write kept in `config-backups` (never the contents: configs may hold tokens,
+RS-06/RS-07), with the SHA-256 of the previous and of the written text. That copy is written
+back only while the file's SHA-256 is still exactly what the add wrote and the copy still
+hashes to the previous text; otherwise the entry-level inverse runs, so edits made by others
+are kept (RS-04). A `before` text saved by older versions is still read and used, but never
+written again. Disable + undo therefore
 leaves configs byte-identical (criterion 2). Changes saved without `created` remove only the
 entry. `ApplyReport.failures` lists each identical (harness, skill, error) once. Serialised with
 `"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`, `jsonArrayObject`, `tomlSkillEntry`);
