@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-labelledby="t d">
+  <title id="t">Skills Control</title>
+  <desc id="d">Rounded square with one ticked and one empty box, next to the words Skills Control</desc>
+  <g id="icon" transform="translate(16 16)">
+    <rect width="128" height="128" rx="28" fill="#1f2937"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="7">
+      <rect x="24" y="28" width="26" height="26" rx="6" stroke="#34d399"/>
+      <path d="M30 41l5 5 9-10" stroke="#34d399"/>
+      <path d="M64 41h40" stroke="#e5e7eb"/>
+      <rect x="24" y="74" width="26" height="26" rx="6" stroke="#9ca3af"/>
+      <path d="M64 87h40" stroke="#6b7280"/>
+    </g>
+  </g>
+  <g id="wordmark" font-family="Inter, 'Segoe UI', Ubuntu, 'Helvetica Neue', Arial, sans-serif">
+    <text x="172" y="88" font-size="56" font-weight="700" fill="#f9fafb" letter-spacing="-1">Skills <tspan fill="#10b981">Control</tspan></text>
+    <rect x="174" y="104" width="300" height="3" rx="1.5" fill="#4b5563"/>
+    <text x="174" y="132" font-size="19" font-weight="500" fill="#9ca3af">Turn AI agent skills on and off, per harness</text>
+  </g>
+</svg>
