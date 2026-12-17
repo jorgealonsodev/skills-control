@@ -179,6 +179,7 @@ engine.dismiss_returned() -> Result<()>
 ```ts
 type Overview = {
   sandbox: boolean; firstRun: boolean; canUndo: boolean; undoLabel: string | null;
+  startupNotice: string | null;  // e.g. the first-run "Estado inicial" copy could not be made (T10)
   harnesses: { id: string; label: string; dir: string; dirExists: boolean;
                program: string | null; checked: boolean; readOnly: string | null }[];
   groups: Group[];
@@ -215,7 +216,9 @@ engine.snapshot_delete(id: &str) -> Result<()>
 ```
 
 ```ts
-type SnapshotInfo = { id: string; name: string; createdAt: string; automatic: boolean; skillCount: number };
+type SnapshotInfo = { id: string; name: string; createdAt: string; automatic: boolean;
+  initial: boolean;              // "Estado inicial": made on first run, never pruned (T10)
+  skillCount: number };
 type Item = { skill: string; harness: string };
 type SnapshotDiff = { enable: Item[]; disable: Item[]; missing: Item[]; modified: Item[]; newSince: Item[] };
 type RestoreMode = "ticks" | "full";

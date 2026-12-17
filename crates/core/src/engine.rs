@@ -82,6 +82,8 @@ pub struct Overview {
     pub harnesses: Vec<HarnessInfo>,
     pub groups: Vec<Group>,
     pub returned: Vec<Returned>,
+    /// Set when the first-run "Estado inicial" copy could not be made (T10).
+    pub startup_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -220,18 +222,26 @@ pub struct Engine {
     pub(crate) harnesses: Vec<Box<dyn Harness>>,
     pub(crate) reg: Registry,
     query: Option<String>,
+    pub(crate) startup_notice: Option<String>,
 }
 
 impl Engine {
-    /// Engine over every harness of the catalogue.
+    /// Engine over every harness of the catalogue. On the first launch in a
+    /// home (no `state.json`) it first makes the "Estado inicial" copy; if
+    /// that fails the engine still starts and the overview reports it.
     pub fn new(env: Env) -> Result<Engine> {
+        let first_run = !fsutil::exists(&env.state_file());
         let harnesses = adapters::catalogue(&env);
-        Engine::with_harnesses(env, harnesses)
+        let mut e = Engine::with_harnesses(env, harnesses)?;
+        if first_run {
+            e.initial_snapshot();
+        }
+        Ok(e)
     }
 
     pub fn with_harnesses(env: Env, harnesses: Vec<Box<dyn Harness>>) -> Result<Engine> {
         let reg = Registry::load(&env)?;
-        Ok(Engine { env, harnesses, reg, query: None })
+        Ok(Engine { env, harnesses, reg, query: None, startup_notice: None })
     }
 
     pub fn env(&self) -> &Env {
@@ -403,6 +413,7 @@ impl Engine {
                 skill,
                 harness: self.harnesses[i].label().into(),
             }).collect(),
+            startup_notice: self.startup_notice.clone(),
         }
     }
 

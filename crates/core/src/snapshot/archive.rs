@@ -78,6 +78,10 @@ pub struct Manifest {
     pub name: String,
     pub created_at: String,
     pub automatic: bool,
+    /// The "Estado inicial" copy of the first launch (T10); absent in
+    /// older archives.
+    #[serde(default)]
+    pub initial: bool,
     pub harnesses: Vec<HarnessRecord>,
     pub plugins: Vec<PluginRecord>,
     /// SHA-256 → size of every stored blob.

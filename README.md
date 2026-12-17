@@ -22,7 +22,10 @@ are in [`docs/phase0.md`](docs/phase0.md).
 - **Deshacer** reverts the last whole action. Skills that a sync reinstalled are reported
   on start, with a button to disable them again.
 - **Copias** saves snapshots (`~/.local/share/skills-control/snapshots/`) and restores either
-  only the ticks or the ticks and the skill contents.
+  only the ticks or the ticks and the skill contents. The first time it opens in a home it
+  saves an **Estado inicial** copy of every detected harness before anything can change; it
+  is never removed automatically (only by hand, after confirming). If it cannot be made the
+  app still opens and says so.
 
 Changes take effect in the next session of each harness.
 
@@ -62,7 +65,7 @@ In sandbox mode the window shows a *Sandbox* badge and only reads and writes ins
 |---|---|
 | `~/.local/state/skills-control/state.json` | Checked harnesses, skills you disabled, last action (for undo) |
 | `~/.local/share/skills-control/disabled/` | Skill folders moved out of a harness |
-| `~/.local/share/skills-control/snapshots/` | Snapshots (`.tar.zst`, user-only permissions) |
+| `~/.local/share/skills-control/snapshots/` | Snapshots (`.tar.zst`, user-only permissions), including the "Estado inicial" copy made on the first launch |
 | `~/.local/share/skills-control/config-backups/` | Previous version of every config file it edits |
 
 Config files are edited in place: only the app's own entries change, comments and

@@ -149,6 +149,7 @@ function setOverview(o: Overview) {
   ov = o;
   if (firstLoad) {
     firstLoad = false;
+    if (o.startupNotice) showStatus(o.startupNotice, [], true);
     for (const g of o.groups) if (g.tick === "mixed") expanded.add(g.key);
   }
   const ids = new Set(o.groups.flatMap((g) => g.rows.map((r) => r.id)));

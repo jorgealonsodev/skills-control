@@ -1,6 +1,7 @@
 // In-memory stand-in for the Tauri backend so the UI runs in a plain browser.
 // Sample data only; nothing here touches the disk.
-// URL flags: ?firstRun (no harness checked), ?noReturned (no banner), ?noSandbox.
+// URL flags: ?firstRun (no harness checked), ?noReturned (no banner), ?noSandbox,
+// ?initialFailed (the first-run "Estado inicial" copy could not be made).
 
 import type {
   ApplyReport, Conflict, Failure, Group, Harness, Item, Overview, Plan, Row, SnapshotDiff,
@@ -179,6 +180,9 @@ export function createMock() {
       harnesses: clone(harnesses),
       groups,
       returned: clone(returned),
+      startupNotice: params.has("initialFailed")
+        ? "No se pudo hacer la copia «Estado inicial» de tus skills: sin permiso de escritura. Puedes hacer una copia a mano en Copias."
+        : null,
     };
   }
 
@@ -229,24 +233,26 @@ export function createMock() {
   }
 
   let seq = 0;
-  function makeSnapshot(name: string, automatic: boolean, states = statesOf(), when = new Date()): Snapshot {
+  function makeSnapshot(name: string, automatic: boolean, states = statesOf(), when = new Date(), initial = false): Snapshot {
     const info: SnapshotInfo = {
       id: `snap-${++seq}`,
       name: name || formatDate(when.toISOString()),
       createdAt: when.toISOString(),
       automatic,
+      initial,
       skillCount: Object.keys(states).length,
     };
     const snap = { info, states: clone(states) };
     snapshots.unshift(snap);
-    // RF-22: keep the 5 most recent automatic ones.
-    const autos = snapshots.filter((s) => s.info.automatic);
+    // RF-22: keep the 5 most recent automatic ones; the initial copy is never pruned.
+    const autos = snapshots.filter((s) => s.info.automatic && !s.info.initial);
     for (const old of autos.slice(5)) snapshots.splice(snapshots.indexOf(old), 1);
     return snap;
   }
 
   // Sample snapshots: one with SEO skills off and an extra skill now gone.
   {
+    if (!params.has("initialFailed")) makeSnapshot("Estado inicial", false, statesOf(), new Date(Date.now() - 7 * 86400000), true);
     const older = statesOf();
     older["seo-audit"] = { claude: "off", opencode: "off" };
     older["old-skill"] = { claude: "on" };

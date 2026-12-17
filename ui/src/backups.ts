@@ -13,7 +13,7 @@ export interface BackupsContext {
   onNotice: (text: string) => void;
 }
 
-const snapName = (s: SnapshotInfo) => (s.automatic ? t.automatic : s.name);
+const snapName = (s: SnapshotInfo) => (s.initial ? t.initialBackup : s.automatic ? t.automatic : s.name);
 
 export function openBackups(ctx: BackupsContext) {
   const labelOf = (id: string) => ctx.harnesses().find((x) => x.id === id || x.label === id)?.label ?? id;
@@ -56,10 +56,11 @@ export function openBackups(ctx: BackupsContext) {
       list.appendChild(
         h(
           "div",
-          { class: "snap", role: "listitem", dataset: { id: s.id } },
-          h("span", { class: "snap-name", title: s.name }, snapName(s)),
+          { class: s.initial ? "snap initial" : "snap", role: "listitem", dataset: { id: s.id } },
+          h("span", { class: "snap-name", title: s.initial ? t.initialHint : s.name }, s.initial ? `📌 ${snapName(s)}` : snapName(s)),
           h("span", { class: "snap-date" }, formatDate(s.createdAt)),
           h("span", { class: "snap-count" }, t.skillsCount(s.skillCount)),
+          s.initial ? h("small", { class: "snap-hint muted", style: "grid-column: 1 / -1" }, t.initialHint) : null,
           h(
             "span",
             { class: "snap-actions" },
@@ -174,7 +175,7 @@ export function openBackups(ctx: BackupsContext) {
   }
 
   async function remove(s: SnapshotInfo) {
-    const ok = await confirmDialog({ title: t.deleteTitle, body: t.deleteConfirm(snapName(s)), ok: t.delete, danger: true });
+    const ok = await confirmDialog({ title: t.deleteTitle, body: s.initial ? t.deleteInitialConfirm : t.deleteConfirm(snapName(s)), ok: t.delete, danger: true });
     if (!ok) return;
     const done = await ctx.run(async () => { await api.snapshotDelete(s.id); return true; });
     if (!done) return;

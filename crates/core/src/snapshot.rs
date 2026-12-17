@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 /// Automatic copies kept (RF-22); manual ones are never removed.
 pub const KEEP_AUTOMATIC: usize = 5;
 
+/// Name of the copy made on the first launch in a home (T10).
+pub const INITIAL_NAME: &str = "Estado inicial";
+
 /// One copy in the list (newest first).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +35,9 @@ pub struct SnapshotInfo {
     /// RFC 3339, local time.
     pub created_at: String,
     pub automatic: bool,
+    /// The "Estado inicial" copy of the first launch: not `automatic`, so
+    /// the retention never removes it; it can be deleted by hand.
+    pub initial: bool,
     /// Distinct skills stored.
     pub skill_count: usize,
 }
@@ -72,6 +78,7 @@ fn info(m: &Manifest) -> SnapshotInfo {
         name: m.name.clone(),
         created_at: m.created_at.clone(),
         automatic: m.automatic,
+        initial: m.initial,
         skill_count: skills.len(),
     }
 }
@@ -88,7 +95,25 @@ impl Engine {
 
     /// RF-17, RF-18: every detected harness, checked or not.
     pub fn snapshot_create(&mut self, name: Option<&str>) -> Result<SnapshotInfo> {
-        self.write_snapshot(name, false)
+        self.write_snapshot(name, false, false)
+    }
+
+    /// T10 (RS-01): on the first launch in a home, a copy of every detected
+    /// harness before any change is possible. Never fails: an error is kept
+    /// for the overview. `state.json` is then written so later launches
+    /// know the home was seen.
+    pub(crate) fn initial_snapshot(&mut self) {
+        let made = self.manifests().iter().any(|m| m.initial);
+        match if made { Ok(()) } else { self.write_snapshot(Some(INITIAL_NAME), false, true).map(drop) } {
+            Ok(()) => {
+                let _ = self.reg.save(&self.env);
+            }
+            Err(e) => {
+                self.startup_notice = Some(format!(
+                    "No se pudo hacer la copia «{INITIAL_NAME}» de tus skills: {e}. Puedes hacer una copia a mano en Copias."
+                ));
+            }
+        }
     }
 
     /// RF-19. The archive is fully verified first.
@@ -139,7 +164,7 @@ impl Engine {
         out
     }
 
-    fn write_snapshot(&self, name: Option<&str>, automatic: bool) -> Result<SnapshotInfo> {
+    fn write_snapshot(&self, name: Option<&str>, automatic: bool, initial: bool) -> Result<SnapshotInfo> {
         let views = self.scan();
         let now = chrono::Local::now();
         let name = name
@@ -198,6 +223,7 @@ impl Engine {
             name,
             created_at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
             automatic,
+            initial,
             harnesses,
             plugins,
             blobs: blobs.iter().map(|(k, v)| (k.clone(), v.len() as u64)).collect(),
@@ -215,7 +241,7 @@ impl Engine {
         let loaded = archive::read(&self.snapshot_path(id)?)?;
         let only = self.selection(harnesses);
         let m = &loaded.manifest;
-        self.write_snapshot(Some(&format!("Automática antes de restaurar «{}»", m.name)), true)?;
+        self.write_snapshot(Some(&format!("Automática antes de restaurar «{}»", m.name)), true, false)?;
         self.prune_automatic();
 
         let mut b = Batch::default();
@@ -300,9 +326,10 @@ impl Engine {
             .collect()
     }
 
-    /// Keeps the newest automatic copies (RF-22).
+    /// Keeps the newest automatic copies (RF-22); the initial copy is never
+    /// removed here (T10).
     fn prune_automatic(&self) {
-        for m in self.manifests().iter().filter(|m| m.automatic).skip(KEEP_AUTOMATIC) {
+        for m in self.manifests().iter().filter(|m| m.automatic && !m.initial).skip(KEEP_AUTOMATIC) {
             if let Ok(p) = self.snapshot_path(&m.id) {
                 let _ = fs::remove_file(p);
             }

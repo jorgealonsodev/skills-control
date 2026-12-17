@@ -22,6 +22,7 @@ Implements PRD §6 RF-17…RF-24 and §9 RS-07…RS-09. Code: `crates/core/src/s
 {
   "formatVersion": 1, "id": "...", "name": "...", "createdAt": "<RFC 3339, ms>",
   "automatic": false,
+  "initial": false,                    // "Estado inicial" copy (T10); absent = false
   "harnesses": [{                       // every detected harness, checked or not (RF-17)
     "id": "claude", "label": "Claude Code",
     "skills": [{                        // toggleable folders only (no built-ins, no plugin files)
@@ -43,6 +44,22 @@ For a skill that is a link, `files` hold the content of its target; links inside
 skill store their target and, when it is a file, a copy of its content (RS-09).
 Configuration files are never stored (RS-07): only each skill's enabled flag and the
 plugin flags.
+
+## Initial copy "Estado inicial" (T10, RS-01)
+
+`Engine::new`, when `state.json` does not exist yet (first launch in that home), writes a
+copy named `Estado inicial` of every detected harness (checked or not) before any change is
+possible, with `initial: true` and `automatic: false`, then writes `state.json` so later
+launches skip it. It is not made when `state.json` already exists, nor when an initial copy is
+already in the folder.
+
+- Retention (RF-22) only removes `automatic` copies that are not `initial`, so it stays.
+- It can be deleted by hand (with a confirmation saying it will not be made again).
+- `SnapshotInfo.initial` lets the UI label it "Estado inicial" with the hint "Copia hecha
+  al abrir Skills Control por primera vez".
+- If writing it fails, `Engine::new` still succeeds and `Overview.startupNotice` holds
+  `No se pudo hacer la copia «Estado inicial» de tus skills: <error>. …`; `state.json` is not
+  written, so the next launch tries again.
 
 ## Verification
 
@@ -71,7 +88,7 @@ Per harness detected now, comparing stored entries by `homePath`:
 ## Restore (RF-20…RF-23)
 
 1. Verify the archive; then write an automatic copy and keep the 5 newest automatic
-   ones (manual copies are never removed, RF-22).
+   ones (manual copies and the initial copy are never removed, RF-22).
 2. `full` only: missing skills are recreated at their enabled location byte-identical
    (modes, links as links; a link whose target is gone gets its target rebuilt from the
    copy). Modified ones are first moved to

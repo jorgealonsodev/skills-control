@@ -27,7 +27,8 @@ fn empty_name_uses_date_and_time_rf17() {
     }
     let named = e.snapshot_create(Some("  antes  ")).unwrap();
     assert_eq!(named.name, "antes");
-    let list = e.snapshots().unwrap();
+    // The first-run "Estado inicial" copy (T10) is not one of these.
+    let list: Vec<_> = e.snapshots().unwrap().into_iter().filter(|s| !s.initial).collect();
     assert_eq!(list.len(), 4);
     assert_eq!(list[0], named, "newest first");
     // a, b, linked, c, shared
@@ -43,7 +44,11 @@ fn archive_is_private_and_no_temp_file_remains_rs07_rs08() {
     assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     let file = archive(h.root(), &info.id);
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(names(&dir), vec![format!("{}.tar.zst", info.id)]);
+    let names = names(&dir);
+    assert!(names.contains(&format!("{}.tar.zst", info.id)), "{names:?}");
+    // Only finished archives (ours and the first-run copy), no temp files.
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.iter().all(|n| n.ends_with(".tar.zst") && !n.starts_with('.')), "{names:?}");
 }
 
 #[test]
@@ -104,7 +109,8 @@ fn delete_removes_only_the_archive_rf24() {
     let keep = e.snapshot_create(Some("keep")).unwrap();
     let gone = e.snapshot_create(Some("gone")).unwrap();
     e.snapshot_delete(&gone.id).unwrap();
-    assert_eq!(e.snapshots().unwrap(), vec![keep]);
+    let left: Vec<_> = e.snapshots().unwrap().into_iter().filter(|s| !s.initial).collect();
+    assert_eq!(left, vec![keep]);
     assert!(!archive(h.root(), &gone.id).exists());
     assert_eq!(tree(h.root()), before, "installed skills untouched");
     assert!(e.snapshot_delete(&gone.id).is_err());

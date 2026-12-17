@@ -63,6 +63,8 @@ export const es = {
   backupNameLabel: "Nombre de la copia",
   noBackups: "Todavía no hay copias.",
   automatic: "Automática",
+  initialBackup: "Estado inicial",
+  initialHint: "Copia hecha al abrir Skills Control por primera vez",
   skillsCount: (n: number) => `${n} skills`,
   viewChanges: "Ver cambios",
   restore: "Restaurar",
@@ -90,6 +92,8 @@ export const es = {
   deleteTitle: "Eliminar copia",
   deleteConfirm: (name: string) =>
     `¿Eliminar la copia «${name}»? No afecta a las skills instaladas.`,
+  deleteInitialConfirm:
+    "¿Eliminar la copia «Estado inicial»? Es la única con tus skills tal como estaban antes de usar Skills Control y no se volverá a crear. No afecta a las skills instaladas.",
 };
 
 export type Texts = typeof es;

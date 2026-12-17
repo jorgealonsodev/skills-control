@@ -47,6 +47,8 @@ export interface Overview {
   harnesses: Harness[];
   groups: Group[];
   returned: Returned[];
+  /** Set when the first-run "Estado inicial" copy could not be made. */
+  startupNotice: string | null;
 }
 
 export interface Plan {
@@ -83,6 +85,8 @@ export interface SnapshotInfo {
   name: string;
   createdAt: string;
   automatic: boolean;
+  /** The "Estado inicial" copy of the first launch; never pruned automatically. */
+  initial: boolean;
   skillCount: number;
 }
 
