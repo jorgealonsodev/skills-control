@@ -86,6 +86,35 @@ pub fn remove(text: &str, path: &[&str], file: &Path) -> Result<String> {
     Ok(root.to_string())
 }
 
+/// Index of the first key of `path` that is not there (`None` = all are).
+pub fn missing_from(text: &str, path: &[&str], file: &Path) -> Result<Option<usize>> {
+    for i in 0..path.len() {
+        if get(text, &path[..=i], file)?.is_none() {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
+
+/// Removes the value at `path` and then its parents, deepest first and down
+/// to `path[from]`, while each is an empty array or object. Used to undo
+/// containers an add created; anything non-empty stays.
+pub fn prune(text: &str, path: &[&str], from: usize, file: &Path) -> Result<String> {
+    let mut out = text.to_string();
+    for i in (from..path.len()).rev() {
+        let empty = match get(&out, &path[..=i], file)? {
+            Some(serde_json::Value::Array(a)) => a.is_empty(),
+            Some(serde_json::Value::Object(o)) => o.is_empty(),
+            _ => false,
+        };
+        if !empty {
+            break;
+        }
+        out = remove(&out, &path[..=i], file)?;
+    }
+    Ok(out)
+}
+
 /// Appends string `item` to the array at `path` (created if missing), unless
 /// it is already there.
 pub fn array_add(text: &str, path: &[&str], item: &str, file: &Path) -> Result<String> {

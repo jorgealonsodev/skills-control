@@ -73,14 +73,27 @@ Trae `~/.trae/skills`, `~/.trae-cn/skills`, `~/.agents/skills` (`docs/phase0.md`
 ```rust
 enum Change {
     Moved { harness, skill, from: PathBuf, to: PathBuf },
-    JsonArrayEntry { harness, file: PathBuf, path: Vec<String>, entry: String, added: bool },
+    JsonArrayEntry { harness, file: PathBuf, path: Vec<String>, entry: String, added: bool, created: Created },
     JsonValue { harness, file, path: Vec<String>, before: Option<serde_json::Value>, after: Option<serde_json::Value> },
-    JsonArrayObject { harness, file, path: Vec<String>, entry: serde_json::Value, added: bool },  // OpenCode rule
-    TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool },                           // Codex entry
+    JsonArrayObject { harness, file, path: Vec<String>, entry: serde_json::Value, added: bool, created: Created },  // OpenCode rule
+    TomlSkillEntry { harness, file, skill_md: PathBuf, added: bool, created: Created },                           // Codex entry
+}
+struct Created {                 // filled by `execute` when adding; `#[serde(default)]`, omitted when empty
+    from: Option<usize>,         // path[from..] did not exist (Codex: 0 = `skills`, 1 = `skills.config`)
+    file: bool,                  // the config file did not exist
+    restore: Option<Restore>,    // { before, afterSha256 }: only when removal would not give the old bytes back
 }
 ```
 
-`revert` applies the inverse edit (never restores a whole file, RS-04). Serialised with
+`execute` returns the change as done. `revert` applies the inverse edit: it removes the entry,
+then the containers that add created (`from`) if they are empty, and deletes the file if the
+add created it and only an empty document is left; containers that already existed (e.g. a
+user's `"skills": []`) stay. When the writer reformatted the file (a one-line JSON object made
+multi-line, a final newline added to TOML), `restore` keeps the previous bytes and they are
+written back only while the file's SHA-256 is still exactly what the add wrote; otherwise the
+entry-level inverse runs, so edits made by others are kept (RS-04). Disable + undo therefore
+leaves configs byte-identical (criterion 2). Changes saved without `created` remove only the
+entry. `ApplyReport.failures` lists each identical (harness, skill, error) once. Serialised with
 `"kind"` as tag (`moved`, `jsonArrayEntry`, `jsonValue`, `jsonArrayObject`, `tomlSkillEntry`);
 `Change::subject()` names the skill for labels and failures. Config writes refuse a read-only
 file (the user's choice) and report it (RF-10).

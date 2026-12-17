@@ -97,25 +97,43 @@ pub fn edit(env: &Env, text: &str, skill_md: &Path, added: bool, file: &Path) ->
         }
         return Ok(doc.to_string());
     }
+    // Containers stay: only what an add created is removed, by `prune`.
     let ours = |t: &dyn TableLike| entry_of(env, t).is_some_and(|e| e.ours && e.path == skill_md);
     let skills = doc["skills"].as_table_like_mut().expect("checked by entries");
-    let empty = match skills.get_mut("config") {
-        Some(Item::ArrayOfTables(aot)) => {
-            aot.retain(|t| !ours(t));
-            aot.is_empty()
-        }
-        Some(Item::Value(Value::Array(arr))) => {
-            arr.retain(|v| !v.as_inline_table().is_some_and(|t| ours(t)));
-            arr.is_empty()
-        }
+    match skills.get_mut("config") {
+        Some(Item::ArrayOfTables(aot)) => aot.retain(|t| !ours(t)),
+        Some(Item::Value(Value::Array(arr))) => arr.retain(|v| !v.as_inline_table().is_some_and(|t| ours(t))),
+        _ => {}
+    }
+    Ok(doc.to_string())
+}
+
+/// Which of `skills` (0) or `skills.config` (1) is missing (`None` = both there).
+pub fn missing_from(text: &str, file: &Path) -> Result<Option<usize>> {
+    let doc = parse(text, file)?;
+    Ok(match doc.get("skills").and_then(Item::as_table_like) {
+        None => Some(0),
+        Some(s) if s.get("config").is_none() => Some(1),
+        Some(_) => None,
+    })
+}
+
+/// Removes `skills.config` (when `from <= 1`) and then `skills` (when
+/// `from == 0`) if they are empty: the containers an add created.
+pub fn prune(text: &str, from: usize, file: &Path) -> Result<String> {
+    let mut doc = parse(text, file)?;
+    let Some(skills) = doc.get_mut("skills").and_then(Item::as_table_like_mut) else { return Ok(text.to_string()) };
+    let empty = match skills.get("config") {
+        Some(Item::ArrayOfTables(aot)) => aot.is_empty(),
+        Some(Item::Value(Value::Array(arr))) => arr.is_empty(),
         _ => false,
     };
-    if empty {
-        skills.remove("config");
-        let implicit = doc["skills"].as_table().is_some_and(|t| t.is_implicit() && t.is_empty());
-        if implicit {
-            doc.remove("skills");
-        }
+    if !(empty && from <= 1) {
+        return Ok(text.to_string());
+    }
+    skills.remove("config");
+    if from == 0 && skills.is_empty() {
+        doc.remove("skills");
     }
     Ok(doc.to_string())
 }
@@ -147,7 +165,8 @@ mod tests {
         let out = edit(&env, src, md, true, f).unwrap();
         assert_eq!(out, "# c\nmodel = \"o3\"\n\n[[skills.config]]\npath = \"/h/.codex/skills/a/SKILL.md\"\nenabled = false\n");
         assert_eq!(edit(&env, &out, md, true, f).unwrap(), out, "added once");
-        assert_eq!(edit(&env, &out, md, false, f).unwrap(), src);
+        assert_eq!(missing_from(src, f).unwrap(), Some(0));
+        assert_eq!(prune(&edit(&env, &out, md, false, f).unwrap(), 0, f).unwrap(), src);
         let foreign = "[[skills.config]]\npath = \"~/.codex/skills/a/SKILL.md\"\nenabled = false\nnote = \"mine\"\n";
         assert_eq!(edit(&env, foreign, md, false, f).unwrap(), foreign, "not our shape");
         assert!(matches!(edit(&env, "skills = 3\n", md, true, f), Err(Error::Format { .. })));

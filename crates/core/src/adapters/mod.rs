@@ -8,7 +8,7 @@ pub mod plugins;
 
 use crate::env::Env;
 use crate::error::Result;
-use crate::harness::{execute, locked, Change, Ctx, Detection, Harness, SkillState, Source};
+use crate::harness::{execute, locked, Change, Created, Ctx, Detection, Harness, SkillState, Source};
 use crate::skill::{read_skill, scan_dir, SkillDir};
 use crate::{fsutil, jsonedit};
 use std::collections::HashSet;
@@ -247,7 +247,7 @@ impl Harness for Adapter {
                     from: skill.path.clone(),
                     to: skill.home_path.clone(),
                 };
-                execute(ctx, &change)?;
+                let change = execute(ctx, &change)?;
                 changes.push(change);
             }
             // A native disable may also be in place for the restored folder.
@@ -291,7 +291,7 @@ impl Adapter {
                     from: skill.path.clone(),
                     to,
                 };
-                execute(ctx, &change)?;
+                let change = execute(ctx, &change)?;
                 Ok(vec![change])
             }
             Mechanism::PiExclusion { settings } => {
@@ -307,8 +307,9 @@ impl Adapter {
                     path: vec!["skills".into()],
                     entry: self.exclusion_entry(&skill.home_path),
                     added: true,
+                    created: Created::default(),
                 };
-                execute(ctx, &change)?;
+                let change = execute(ctx, &change)?;
                 Ok(vec![change])
             }
             Mechanism::GeminiDisabled { settings } => {
@@ -322,8 +323,9 @@ impl Adapter {
                     path: gemini::PATH.iter().map(|s| s.to_string()).collect(),
                     entry: skill.name.clone(),
                     added: !on,
+                    created: Created::default(),
                 };
-                execute(ctx, &change)?;
+                let change = execute(ctx, &change)?;
                 Ok(vec![change])
             }
             Mechanism::CodexConfig { config } => {
@@ -336,8 +338,8 @@ impl Adapter {
                     return Err(foreign_rule(config));
                 }
                 let change =
-                    Change::TomlSkillEntry { harness: self.id.clone(), file: config.clone(), skill_md, added: !on };
-                execute(ctx, &change)?;
+                    Change::TomlSkillEntry { harness: self.id.clone(), file: config.clone(), skill_md, added: !on, created: Created::default() };
+                let change = execute(ctx, &change)?;
                 Ok(vec![change])
             }
             Mechanism::OpenCodeDeny { config } => self.set_opencode(ctx, config, skill, on),
@@ -357,10 +359,11 @@ impl Adapter {
             path: vec!["permissions".into()],
             entry,
             added,
+            created: Created::default(),
         };
         if !on {
             let change = rule(opencode::deny_rule(name), true);
-            execute(ctx, &change)?;
+            let change = execute(ctx, &change)?;
             return Ok(vec![change]);
         }
         // A wildcard deny is the user's own rule: not ours to remove.
@@ -370,7 +373,7 @@ impl Adapter {
         let mut changes = Vec::new();
         for entry in rules.v2_denies(name) {
             let change = rule(entry, false);
-            execute(ctx, &change)?;
+            let change = execute(ctx, &change)?;
             changes.push(change);
         }
         if rules.v1_own_deny(name) {
@@ -381,7 +384,7 @@ impl Adapter {
                 before: Some(serde_json::Value::String("deny".into())),
                 after: None,
             };
-            execute(ctx, &change)?;
+            let change = execute(ctx, &change)?;
             changes.push(change);
         }
         Ok(changes)
@@ -422,8 +425,9 @@ impl Adapter {
                 path: vec!["skills".into()],
                 entry,
                 added: false,
+                created: Created::default(),
             };
-            execute(ctx, &change)?;
+            let change = execute(ctx, &change)?;
             changes.push(change);
         }
         Ok(changes)

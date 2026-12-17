@@ -79,7 +79,7 @@ fn read_only_config_is_reported_with_real_tick() {
     fs::set_permissions(h.p(CFG), fs::Permissions::from_mode(0o444)).unwrap();
     let mut e = h.checked(&["gemini"]);
     let r = e.apply(&ids(&["gm"]), false);
-    assert!(!r.failures.is_empty());
+    assert_eq!(r.failures.len(), 1, "same-name entries, one failure (L8): {:?}", r.failures);
     assert!(r.failures.iter().all(|f| f.harness == "Gemini" && f.skill == "gm"), "{:?}", r.failures);
     assert!(r.failures[0].error.contains("settings.json"), "{}", r.failures[0].error);
     assert_eq!(row(&r.overview, "gm").tick, Tick::On);

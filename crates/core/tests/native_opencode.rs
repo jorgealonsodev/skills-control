@@ -109,9 +109,9 @@ fn read_only_config_is_reported_with_real_tick() {
     fs::set_permissions(h.p(CFG), fs::Permissions::from_mode(0o444)).unwrap();
     let mut e = h.checked(&["opencode"]);
     let r = e.apply(&ids(&["oc"]), false);
-    // One failure per same-name entry the engine tried; all point at the config.
-    assert!(!r.failures.is_empty());
-    assert!(r.failures.iter().all(|f| f.harness == "OpenCode" && f.skill == "oc"), "{:?}", r.failures);
+    // Two same-name entries fail on the same file: reported once (L8).
+    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
+    assert!(r.failures[0].harness == "OpenCode" && r.failures[0].skill == "oc", "{:?}", r.failures);
     assert!(r.failures[0].error.contains("opencode.json"), "{}", r.failures[0].error);
     assert_eq!(row(&r.overview, "oc").tick, Tick::On, "real state");
     assert_eq!(h.read(CFG), ORIG);

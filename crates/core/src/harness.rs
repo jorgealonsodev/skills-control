@@ -76,6 +76,50 @@ pub struct MovedRecord {
     pub to: PathBuf,
 }
 
+/// What an adding config edit created, so its inverse removes exactly that
+/// and the file ends as it was (criterion 2). Empty for changes saved before
+/// this was recorded: their inverse removes only the entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Created {
+    /// `path[from..]` did not exist (key, parent objects, array or table).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
+    /// The file did not exist.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub file: bool,
+    /// Set only when removing the entry and the created containers would not
+    /// give the previous bytes back (e.g. the JSON writer made a one-line
+    /// object multi-line, or TOML added a final newline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<Restore>,
+}
+
+/// The file before an add, written back by its inverse only while the file
+/// is still exactly what the add wrote (nobody else changed it, RS-04).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Restore {
+    pub before: String,
+    /// SHA-256 (hex) of the file right after the add.
+    pub after_sha256: String,
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Created {
+    pub fn is_empty(&self) -> bool {
+        *self == Created::default()
+    }
+}
+
 /// One reversible effect on disk.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -85,7 +129,15 @@ pub enum Change {
     Moved { harness: String, skill: String, from: PathBuf, to: PathBuf },
     /// A string added to (or removed from) a JSON array.
     #[serde(rename_all = "camelCase")]
-    JsonArrayEntry { harness: String, file: PathBuf, path: Vec<String>, entry: String, added: bool },
+    JsonArrayEntry {
+        harness: String,
+        file: PathBuf,
+        path: Vec<String>,
+        entry: String,
+        added: bool,
+        #[serde(default, skip_serializing_if = "Created::is_empty")]
+        created: Created,
+    },
     /// A JSON value changed from `before` to `after` (`None` = key absent).
     #[serde(rename_all = "camelCase")]
     JsonValue {
@@ -98,10 +150,25 @@ pub enum Change {
     /// A JSON value (e.g. an OpenCode permission rule object) added to (or
     /// removed from) the array at `path`.
     #[serde(rename_all = "camelCase")]
-    JsonArrayObject { harness: String, file: PathBuf, path: Vec<String>, entry: serde_json::Value, added: bool },
+    JsonArrayObject {
+        harness: String,
+        file: PathBuf,
+        path: Vec<String>,
+        entry: serde_json::Value,
+        added: bool,
+        #[serde(default, skip_serializing_if = "Created::is_empty")]
+        created: Created,
+    },
     /// A Codex `[[skills.config]]` entry `path = skill_md`, `enabled = false`.
     #[serde(rename_all = "camelCase")]
-    TomlSkillEntry { harness: String, file: PathBuf, skill_md: PathBuf, added: bool },
+    TomlSkillEntry {
+        harness: String,
+        file: PathBuf,
+        skill_md: PathBuf,
+        added: bool,
+        #[serde(default, skip_serializing_if = "Created::is_empty")]
+        created: Created,
+    },
 }
 
 impl Change {
@@ -137,17 +204,17 @@ impl Change {
     pub fn inverse(&self) -> Change {
         match self.clone() {
             Change::Moved { harness, skill, from, to } => Change::Moved { harness, skill, from: to, to: from },
-            Change::JsonArrayEntry { harness, file, path, entry, added } => {
-                Change::JsonArrayEntry { harness, file, path, entry, added: !added }
+            Change::JsonArrayEntry { harness, file, path, entry, added, created } => {
+                Change::JsonArrayEntry { harness, file, path, entry, added: !added, created }
             }
             Change::JsonValue { harness, file, path, before, after } => {
                 Change::JsonValue { harness, file, path, before: after, after: before }
             }
-            Change::JsonArrayObject { harness, file, path, entry, added } => {
-                Change::JsonArrayObject { harness, file, path, entry, added: !added }
+            Change::JsonArrayObject { harness, file, path, entry, added, created } => {
+                Change::JsonArrayObject { harness, file, path, entry, added: !added, created }
             }
-            Change::TomlSkillEntry { harness, file, skill_md, added } => {
-                Change::TomlSkillEntry { harness, file, skill_md, added: !added }
+            Change::TomlSkillEntry { harness, file, skill_md, added, created } => {
+                Change::TomlSkillEntry { harness, file, skill_md, added: !added, created }
             }
         }
     }
@@ -188,48 +255,140 @@ pub trait Harness: Send + Sync {
     }
     fn set_enabled(&self, ctx: &Ctx, skill: &SkillState, on: bool) -> Result<Vec<Change>>;
     fn revert(&self, ctx: &Ctx, change: &Change) -> Result<()> {
-        execute(ctx, &change.inverse())
+        execute(ctx, &change.inverse()).map(|_| ())
     }
 }
 
-/// Performs `change` on disk. Moving never overwrites (RS-03); JSON edits
-/// touch only the named entry (RS-04) and are atomic with backup (RS-05).
-pub fn execute(ctx: &Ctx, change: &Change) -> Result<()> {
-    match change {
-        Change::Moved { from, to, .. } => fsutil::move_entry(from, to),
-        Change::JsonArrayEntry { file, path, entry, added, .. } => {
+/// Performs `change` on disk and returns it as done: an add records in
+/// `created` what did not exist before, so its inverse leaves the file as it
+/// was. Moving never overwrites (RS-03); config edits touch only the named
+/// entry and what that entry's add created (RS-04), atomically with backup
+/// (RS-05).
+pub fn execute(ctx: &Ctx, change: &Change) -> Result<Change> {
+    let mut done = change.clone();
+    match &mut done {
+        Change::Moved { from, to, .. } => fsutil::move_entry(from, to)?,
+        Change::JsonArrayEntry { file, path, entry, added, created, .. } => {
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
-            fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| {
-                if *added {
-                    jsonedit::array_add(text, &keys, entry, file)
-                } else {
-                    jsonedit::array_remove(text, &keys, file, |s| s == entry)
-                }
-            })
-            .map(|_| ())
+            let file: &Path = file;
+            *created = edit_config(
+                ctx,
+                file,
+                *added,
+                created,
+                Format::Json(&keys),
+                |text, add| {
+                    if add {
+                        jsonedit::array_add(text, &keys, entry, file)
+                    } else {
+                        jsonedit::array_remove(text, &keys, file, |s| s == entry)
+                    }
+                },
+            )?;
         }
         Change::JsonValue { file, path, after, .. } => {
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
             fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| match after {
                 Some(v) => jsonedit::set(text, &keys, json_to_cst(v), file),
                 None => jsonedit::remove(text, &keys, file),
-            })
-            .map(|_| ())
+            })?;
         }
-        Change::JsonArrayObject { file, path, entry, added, .. } => {
+        Change::JsonArrayObject { file, path, entry, added, created, .. } => {
             let keys: Vec<&str> = path.iter().map(String::as_str).collect();
-            fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| {
-                crate::adapters::opencode::array_object_edit(text, &keys, entry, *added, file)
-            })
-            .map(|_| ())
+            let file: &Path = file;
+            *created = edit_config(ctx, file, *added, created, Format::Json(&keys), |text, add| {
+                crate::adapters::opencode::array_object_edit(text, &keys, entry, add, file)
+            })?;
         }
-        Change::TomlSkillEntry { file, skill_md, added, .. } => {
-            fsutil::edit_file(file, Some(&ctx.backup_dir()), |text| {
-                crate::adapters::codex::edit(ctx.env, text, skill_md, *added, file)
-            })
-            .map(|_| ())
+        Change::TomlSkillEntry { file, skill_md, added, created, .. } => {
+            let file: &Path = file;
+            *created = edit_config(ctx, file, *added, created, Format::CodexToml, |text, add| {
+                crate::adapters::codex::edit(ctx.env, text, skill_md, add, file)
+            })?;
         }
     }
+    Ok(done)
+}
+
+/// How to find and prune the containers of a config entry.
+enum Format<'a> {
+    /// JSON array at these object keys.
+    Json(&'a [&'a str]),
+    /// Codex `skills.config`.
+    CodexToml,
+}
+
+impl Format<'_> {
+    fn missing_from(&self, text: &str, file: &Path) -> Result<Option<usize>> {
+        match self {
+            Format::Json(keys) => jsonedit::missing_from(text, keys, file),
+            Format::CodexToml => crate::adapters::codex::missing_from(text, file),
+        }
+    }
+
+    fn prune(&self, text: &str, from: usize, file: &Path) -> Result<String> {
+        match self {
+            Format::Json(keys) => jsonedit::prune(text, keys, from, file),
+            Format::CodexToml => crate::adapters::codex::prune(text, from, file),
+        }
+    }
+
+    /// True when nothing but an empty document is left.
+    fn blank(&self, text: &str) -> bool {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        match self {
+            Format::Json(_) => compact.is_empty() || compact == "{}",
+            Format::CodexToml => compact.is_empty(),
+        }
+    }
+}
+
+/// Edits `file` with `op(text, add)`. Adding records what was missing (and
+/// the previous bytes when the plain inverse would not give them back);
+/// removing also removes what that add created, now empty, and the file
+/// itself when the add created it and only an empty document is left.
+fn edit_config(
+    ctx: &Ctx,
+    file: &Path,
+    added: bool,
+    created: &Created,
+    format: Format,
+    op: impl Fn(&str, bool) -> Result<String>,
+) -> Result<Created> {
+    let backup = ctx.backup_dir();
+    // Entry removal plus pruning of what `c` created.
+    let remove = |text: &str, c: &Created| -> Result<String> {
+        let out = op(text, false)?;
+        match c.from {
+            Some(from) if out != text => format.prune(&out, from, file),
+            _ => Ok(out),
+        }
+    };
+    if added {
+        let file_missing = !fsutil::exists(file);
+        let mut rec = Created::default();
+        fsutil::edit_file(file, Some(&backup), |text| {
+            rec = Created { from: format.missing_from(text, file)?, file: file_missing, restore: None };
+            let out = op(text, true)?;
+            if out != text {
+                let back = remove(&out, &rec)?;
+                let same = back == text || (file_missing && format.blank(&back));
+                if !same {
+                    rec.restore = Some(Restore { before: text.to_string(), after_sha256: sha256(&out) });
+                }
+            }
+            Ok(out)
+        })?;
+        return Ok(rec);
+    }
+    let changed = fsutil::edit_file(file, Some(&backup), |text| match &created.restore {
+        Some(r) if sha256(text) == r.after_sha256 => Ok(r.before.clone()),
+        _ => remove(text, created),
+    })?;
+    if changed && created.file && format.blank(&fsutil::read_optional(file)?) {
+        std::fs::remove_file(file).map_err(|e| Error::io(file, e))?;
+    }
+    Ok(created.clone())
 }
 
 pub(crate) fn json_to_cst(v: &serde_json::Value) -> jsonedit::Value {

@@ -86,6 +86,6 @@ pub fn set_plugin(ctx: &Ctx, key: &str, on: bool) -> Result<Option<Change>> {
         before,
         after,
     };
-    execute(ctx, &change)?;
+    let change = execute(ctx, &change)?;
     Ok(Some(change))
 }

@@ -499,6 +499,10 @@ impl Engine {
     }
 
     pub(crate) fn finish(&mut self, applied: usize, mut failures: Vec<Failure>) -> ApplyReport {
+        // Same-name entries of a by-name harness share one config write:
+        // report each identical failure once (L8).
+        let mut seen = BTreeSet::new();
+        failures.retain(|f| seen.insert((f.harness.clone(), f.skill.clone(), f.error.clone())));
         if let Err(e) = self.reg.save(&self.env) {
             failures.push(Failure { harness: "Skills Control".into(), skill: String::new(), error: e.to_string() });
         }
@@ -539,7 +543,7 @@ impl Engine {
                 let ctx = Ctx { env: &self.env, moved: &self.reg.moved };
                 match h {
                     Some(h) => h.revert(&ctx, c),
-                    None => execute(&ctx, &c.inverse()),
+                    None => execute(&ctx, &c.inverse()).map(|_| ()),
                 }
             };
             match res {
