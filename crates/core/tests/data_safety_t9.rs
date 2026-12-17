@@ -1,14 +1,15 @@
-//! T9 review advisories (review-172f94370e29fc2e): a partial cross-device
-//! move keeps the full copy recorded (R4-003), a failed conflict choice
+//! T9 review advisories (review-172f94370e29fc2e): a failed conflict choice
 //! loses and hides no copy (R4-001/R3-003), resolving keeps pending undo
-//! changes (R3-002), and legacy migration is best effort (R1-002/R3-001/R4-002).
+//! changes (R3-002), and legacy migration is best effort (R1-002/R3-001/R4-002). The partial
+//! cross-device move (R4-003) is `src/fault_tests.rs`: it needs no second
+//! file system there.
 mod common;
 use common::*;
 use serde_json::Value;
 use skills_control_core::engine::Keep;
 use skills_control_core::Engine;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const HOME_A: &str = "~/.claude/skills/a";
@@ -42,36 +43,6 @@ fn md(h: &Home, rel: &str) -> String {
 fn moved_to(h: &Home) -> Vec<String> {
     let s: Value = serde_json::from_str(&h.read(STATE)).unwrap();
     s["moved"].as_array().unwrap().iter().map(|m| m["to"].as_str().unwrap().to_string()).collect()
-}
-
-#[test]
-fn partial_cross_device_move_keeps_the_full_copy_recorded() {
-    let h = Home::new();
-    let Ok(data) = tempfile::tempdir_in("/dev/shm") else { return };
-    if fs::metadata(data.path()).unwrap().dev() == fs::metadata(h.root()).unwrap().dev() {
-        return; // no second file system here
-    }
-    let mut env = h.env();
-    env.data_dir = data.path().to_path_buf();
-    h.skill("~/.claude/skills", "a", "Original.");
-    h.write("~/.claude/skills/a/sub/x", "x");
-    if !enforced(&h.p("~/.claude/skills/a/sub")) {
-        return;
-    }
-    let mut e = Engine::new(env.clone()).unwrap();
-    e.set_checked(&ids(&["claude"])).unwrap();
-    let r = e.apply(&ids(&["a"]), false);
-    chmod(&h.p("~/.claude/skills/a/sub"), 0o755);
-    let full = env.disabled_dir().join("claude/a");
-    if full.join("sub").is_dir() {
-        chmod(&full.join("sub"), 0o755); // so the temp dir can be removed
-    }
-    assert_eq!(r.failures.len(), 1, "{:?}", r.failures);
-    let err = &r.failures[0].error;
-    assert!(err.contains("incompleto") && err.contains(&full.display().to_string()), "{err}");
-    assert!(full.join("SKILL.md").is_file() && full.join("sub/x").is_file(), "full copy kept");
-    assert!(moved_to(&h).contains(&full.display().to_string()), "full copy recorded");
-    assert_eq!(count_rows(&r.overview, "a"), 1, "still listed");
 }
 
 fn reinstalled(skills: &[&str]) -> (Home, Engine) {

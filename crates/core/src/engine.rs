@@ -240,8 +240,9 @@ impl Engine {
     }
 
     pub fn with_harnesses(env: Env, harnesses: Vec<Box<dyn Harness>>) -> Result<Engine> {
-        let reg = Registry::load(&env)?;
-        Ok(Engine { env, harnesses, reg, query: None, startup_notice: None })
+        let mut reg = Registry::load(&env)?;
+        let startup_notice = reg.load_notice.take();
+        Ok(Engine { env, harnesses, reg, query: None, startup_notice })
     }
 
     pub fn env(&self) -> &Env {
@@ -534,7 +535,7 @@ impl Engine {
     fn toggle_batch(&mut self, views: &[View], targets: Vec<(usize, String)>, on: bool, label: String, mut b: Batch) -> ApplyReport {
         self.toggle_into(views, targets, on, &mut b);
         if !b.changes.is_empty() {
-            self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles });
+            self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles, failed_undo: false });
         }
         self.report(b.applied, b.failures, b.conflicts)
     }
@@ -646,7 +647,7 @@ impl Engine {
         let label = format!("{} el plugin {}", if on { "Activar" } else { "Desactivar" }, plugins::plugin_name(plugin));
         match res {
             Ok(Some(change)) => {
-                self.reg.last_action = Some(LastAction { label, changes: vec![change], toggles: Vec::new() });
+                self.reg.last_action = Some(LastAction { label, changes: vec![change], toggles: Vec::new(), failed_undo: false });
                 self.finish(1, Vec::new())
             }
             Ok(None) => self.finish(0, Vec::new()),
@@ -698,7 +699,12 @@ impl Engine {
                     self.reg.keep_partial(&self.env, c.harness(), &c.subject(), &e);
                     let label = h.map(|h| h.label().to_string()).unwrap_or_else(|| c.harness().to_string());
                     failures.push(Failure { harness: label, skill: change_subject(c), error: e.to_string() });
-                    failed.push(c.clone());
+                    // A partial move back left the full copy in place: the
+                    // move is done (the registry follows it); only the
+                    // incomplete original is reported.
+                    if !matches!(e, Error::PartialMove { .. }) {
+                        failed.push(c.clone());
+                    }
                 }
             }
         }
@@ -711,7 +717,7 @@ impl Engine {
         }
         if !failed.is_empty() {
             failed.reverse();
-            self.reg.last_action = Some(LastAction { label: action.label, changes: failed, toggles: kept });
+            self.reg.last_action = Some(LastAction { label: action.label, changes: failed, toggles: kept, failed_undo: true });
         }
         let mut r = self.report(applied, failures, conflicts);
         for f in lost {
@@ -780,17 +786,18 @@ impl Engine {
         let was_disabled = self.reg.is_disabled(harness_id, skill);
         self.reg.set_disabled(harness_id, skill, false);
         let mut toggles = vec![Toggled { harness: harness_id.into(), skill: skill.into(), on: true, was_disabled }];
-        // R3-002: changes of the previous action still pending (a failed
-        // undo) stay undoable, before this choice; the one it settles goes.
+        // R3-002: changes a failed undo could not revert stay undoable,
+        // before this choice; the one it settles goes. A previous action
+        // that succeeded is replaced, never merged (R4-001).
         let mut changes = Vec::new();
-        if let Some(prev) = self.reg.last_action.take() {
+        if let Some(prev) = self.reg.last_action.take().filter(|a| a.failed_undo) {
             let settled = |c: &Change| matches!(c, Change::Moved { from, to, .. } if *from == rec.from && *to == rec.to);
             changes.extend(prev.changes.into_iter().filter(|c| !settled(c)));
             let others = prev.toggles.into_iter().filter(|t| !(t.harness == harness_id && t.skill == skill));
             toggles.splice(0..0, others);
         }
         changes.extend(done);
-        self.reg.last_action = Some(LastAction { label, changes, toggles });
+        self.reg.last_action = Some(LastAction { label, changes, toggles, failed_undo: false });
         let mut r = self.finish(1, Vec::new());
         r.notice = format!("{NOTICE} {note}");
         r

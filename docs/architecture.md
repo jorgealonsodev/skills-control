@@ -19,7 +19,7 @@ home (see `scripts/sandbox.sh`). Real skills are never touched by tests.
 | `env` | Paths: `~/.local/share/skills-control/{disabled,snapshots}`, `~/.local/state/skills-control/state.json`, `which()` |
 | `error` | User-facing errors (Spanish); never contain config contents (RS-06) |
 | `skill` | Scan a skills folder, parse `SKILL.md` front matter, first sentence |
-| `fsutil` | `move_entry` (links stay links, never overwrite), `atomic_write` (keeps mode, backup; a symlinked config stays a link), `edit_file` (re-read if changed) |
+| `fsutil` | `move_entry` (links stay links, never overwrite), `copy_tree` (never overwrites: an existing destination, or any file inside it, is an error, RS-03), `atomic_write` (keeps mode, backup; a symlinked config stays a link), `edit_file` (re-read if changed) |
 | `jsonedit` | Comment/order preserving JSON(C) edits on our own keys only |
 | `harness` | `Harness` trait, `Detection`, `SkillState`, `Toggle`, `Change` |
 | `adapters/*` | One module per harness / mechanism |
@@ -101,7 +101,8 @@ text and the inverse leaves no file. A `before` text saved by older versions is 
 state.json is loaded, into a `config-backups/<file>.antes` copy (0600) recorded as `backup` +
 `beforeSha256`, and state.json is saved at once: it never goes back into state.json. The
 migration is best effort: if state.json cannot be written the load still succeeds with the
-migrated registry in memory, and the next launch reuses the existing `.antes[.N]` copy whose
+migrated registry in memory, `Overview.startupNotice` says the updated state could not be saved
+(R4-002), and the next launch reuses the existing `.antes[.N]` copy whose
 SHA-256 matches instead of writing another one.
 Disable + undo therefore
 leaves configs byte-identical (criterion 2). Changes saved without `created` remove only the
@@ -117,7 +118,11 @@ existing destination is an error that removes nothing; a failed copy removes onl
 created (R1-001). A failed removal after a full copy is `Error::PartialMove { from, to }`: the
 message says the original may be incomplete and names the full copy; `Registry::keep_partial`
 records a moved record for a full copy in `disabled/`, so it stays listed and restorable
-(R4-003). Row notes are joined with a single period (R3-005).
+(R4-003); a partial move out of `disabled/` (enabling, or undoing a disable) drops the record of
+the incomplete original, so the app sees the full copy in the harness folder, and undo counts
+that move as done (it reports the failure but does not keep it pending). In-crate tests
+simulate these failures with the `#[cfg(test)]` seam `fsutil::fault` (`src/fault_tests.rs`), so
+they never need a second file system. Row notes are joined with a single period (R3-005).
 
 ### Conflicts (RS-03)
 
@@ -140,8 +145,11 @@ record of that skill, in a folder a checked harness reads, has both paths presen
   - A failing step is rolled back newest first; a rollback move that also fails keeps the
     moved record of the copy where it stayed. The failure names every place a copy now is
     (R4-001/R3-003).
-  - Pending changes of the previous last action (a failed undo) are kept before the choice,
-    except the move the choice settles and that skill's toggle, so they stay undoable (R3-002).
+  - Pending changes of the previous last action are kept before the choice, except the move
+    the choice settles and that skill's toggle, so they stay undoable (R3-002) — but only when
+    they are the leftovers of a failed undo (`LastAction.failedUndo`, set by `undo` when some
+    change could not be reverted). A previous action that succeeded is replaced, so undoing
+    the choice reverts only the choice (R4-001).
 
 The UI shows one dialog per conflict ("Ya hay otra «X» en <harness>. ¿Cuál conservar?",
 "Conservar la instalada" / "Recuperar la desactivada" / "Decidir más tarde").
@@ -231,3 +239,12 @@ skill's state and path, Claude plugins' enabled flags, SHA-256 of every stored f
 `blobs/<sha256>` with each file once (dedup across harnesses). Symlinks are recorded as links
 plus a copy of their content (RS-09). Configuration files are never stored whole (RS-07).
 Restore always creates an automatic snapshot first and keeps the 5 newest automatic ones (RF-22).
+
+## Build without the UI
+
+`src-tauri/build.rs` needs `ui/dist` at compile time. When `ui/dist/index.html` is missing it
+writes a placeholder and every build keeps compiling with a `cargo:warning` (`cargo test`,
+`cargo clippy`, also `--release`, and `tauri dev`). Only the shipped app fails without the real
+UI: `tauri build` enables tauri's `custom-protocol` feature, which tauri's build script reports
+as `DEP_TAURI_DEV=false`; then a missing or placeholder `index.html` stops the build
+(R3-release-clean-checkout).

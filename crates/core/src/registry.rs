@@ -27,6 +27,10 @@ pub struct LastAction {
     pub changes: Vec<Change>,
     #[serde(default)]
     pub toggles: Vec<Toggled>,
+    /// True when these are the changes a failed undo could not revert: only
+    /// then does resolving a conflict keep them undoable (R4-001).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed_undo: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -42,6 +46,10 @@ pub struct Registry {
     #[serde(default)]
     pub moved: Vec<MovedRecord>,
     pub last_action: Option<LastAction>,
+    /// Set by [`Registry::load`] when a migration could not be saved; the
+    /// engine shows it as the overview's `startupNotice` (R4-002).
+    #[serde(skip)]
+    pub load_notice: Option<String>,
 }
 
 fn version() -> u32 {
@@ -65,10 +73,16 @@ impl Registry {
             }
         }
         // Best effort: saved at once when possible; if state.json cannot be
-        // written the migrated registry stays in memory and the next launch
-        // reuses the same copy (its SHA-256 matches), so the load never fails.
+        // written the migrated registry stays in memory, the failure is told
+        // at startup and the next launch reuses the same copy (its SHA-256
+        // matches), so the load never fails.
         if migrated {
-            let _ = reg.save(env);
+            if let Err(e) = reg.save(env) {
+                reg.load_notice = Some(format!(
+                    "No se pudo guardar el estado actualizado en {}: {e}. Se volverá a intentar en el próximo arranque.",
+                    env.tilde(&file)
+                ));
+            }
         }
         Ok(reg)
     }
@@ -99,14 +113,20 @@ impl Registry {
         }
     }
 
-    /// After a failed change: when it is [`Error::PartialMove`] into the
-    /// disabled store, the full copy is recorded so it stays listed and can
-    /// be moved back (RS-01). Any other error changes nothing.
+    /// After a failed change: when it is [`Error::PartialMove`], the
+    /// registry follows the full copy (RS-01). Into the disabled store, the
+    /// full copy is recorded so it stays listed and can be moved back; out
+    /// of it (moving back, R3-undo-partial-not-recorded), the record of the
+    /// incomplete original is dropped, so the app sees the full copy in the
+    /// harness folder. Any other error changes nothing.
     pub fn keep_partial(&mut self, env: &Env, harness: &str, skill: &str, err: &Error) {
         if let Error::PartialMove { from, to, .. } = err {
-            if to.starts_with(env.disabled_dir()) && !self.moved.iter().any(|m| &m.to == to) {
+            let store = env.disabled_dir();
+            if to.starts_with(&store) && !self.moved.iter().any(|m| &m.to == to) {
                 let rec = MovedRecord { harness: harness.into(), skill: skill.into(), from: from.clone(), to: to.clone() };
                 self.moved.push(rec);
+            } else if from.starts_with(&store) && !to.starts_with(&store) {
+                self.moved.retain(|m| &m.to != from);
             }
         }
     }

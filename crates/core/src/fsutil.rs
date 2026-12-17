@@ -24,6 +24,10 @@ pub fn move_entry(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         create_private_dir(parent)?;
     }
+    #[cfg(test)]
+    if let Some(f) = fault::take(from) {
+        return fault::inject(f, from, to);
+    }
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         // Different file systems: copy, then remove the source.
@@ -54,7 +58,9 @@ fn copy_then_remove(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Copies a tree preserving symlinks as symlinks and file permissions.
-/// Never overwrites: an existing `to` is an error.
+/// Never overwrites: an existing `to` is an error, and so is any existing
+/// file or link inside it (created with `create_new`), so a copy can never
+/// replace data that is already there (RS-03).
 pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     copy_into(from, to, &mut false)
 }
@@ -228,6 +234,45 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     candidate
 }
 
+/// Test-only fault injection (T11): the next [`move_entry`] of a given
+/// source fails as a plain error, or as a cross-device move whose removal
+/// fails ([`Error::PartialMove`]: full copy at `to`, `SKILL.md` gone from
+/// `from`). Per thread, so parallel tests do not interfere.
+#[cfg(test)]
+pub(crate) mod fault {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Fault {
+        Fail,
+        PartialRemove,
+    }
+
+    thread_local!(static NEXT: RefCell<Vec<(PathBuf, Fault)>> = const { RefCell::new(Vec::new()) });
+
+    pub(crate) fn on_move(from: &Path, f: Fault) {
+        NEXT.with(|n| n.borrow_mut().push((from.to_path_buf(), f)));
+    }
+
+    pub(super) fn take(from: &Path) -> Option<Fault> {
+        NEXT.with(|n| {
+            let mut v = n.borrow_mut();
+            let i = v.iter().position(|(p, _)| p == from)?;
+            Some(v.remove(i).1)
+        })
+    }
+
+    pub(super) fn inject(f: Fault, from: &Path, to: &Path) -> Result<()> {
+        if f == Fault::Fail {
+            return Err(Error::io(from, std::io::Error::other("fallo simulado")));
+        }
+        copy_tree(from, to)?;
+        let _ = fs::remove_file(from.join("SKILL.md"));
+        Err(Error::PartialMove { from: from.to_path_buf(), to: to.to_path_buf(), reason: "fallo simulado".into() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +387,23 @@ mod tests {
         assert!(matches!(&err, Error::PartialMove { from, to, .. } if from == &src && to == &dst), "{err:?}");
         assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "a");
         assert_eq!(fs::read_to_string(dst.join("sub/x")).unwrap(), "x", "full copy");
+    }
+
+    #[test]
+    fn copy_tree_never_overwrites_an_existing_file() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "new").unwrap();
+        let dst = t.path().join("dst");
+        fs::write(&dst, "theirs").unwrap();
+        assert!(copy_tree(&src.join("SKILL.md"), &dst).is_err(), "existing file is an error");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs", "file kept");
+        fs::remove_file(&dst).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(dst.join("SKILL.md"), "theirs").unwrap();
+        assert!(copy_tree(&src, &dst).is_err(), "existing folder is an error");
+        assert_eq!(fs::read_to_string(dst.join("SKILL.md")).unwrap(), "theirs", "nothing inside replaced");
     }
 
     #[test]

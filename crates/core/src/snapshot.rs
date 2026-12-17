@@ -302,7 +302,7 @@ impl Engine {
         }
         if !b.changes.is_empty() {
             let label = format!("Restaurar la copia «{}»", m.name);
-            self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles });
+            self.reg.last_action = Some(LastAction { label, changes: b.changes, toggles: b.toggles, failed_undo: false });
         } else if content > 0 {
             // Older actions no longer match what is on disk.
             self.reg.last_action = None;

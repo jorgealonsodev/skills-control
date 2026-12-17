@@ -14,6 +14,13 @@ pub mod registry;
 pub mod skill;
 pub mod snapshot;
 
+// In-crate tests that use the fault seam of `fsutil` reuse the integration
+// tests' fake home, which names the crate.
+#[cfg(test)]
+extern crate self as skills_control_core;
+#[cfg(test)]
+mod fault_tests;
+
 pub use env::Env;
 pub use error::{Error, Result};
 pub use engine::Engine;
