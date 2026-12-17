@@ -28,10 +28,10 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T1 | S11, S7 | worker mxrudlbe → `docs/phase0.md`, PRD §8 updated | done | 186a136 |
 | T2 | S1, S6, S9, S8 | base inline + workers mxrufrz4/mxruugui; 39 tests, clippy clean | done | 7b459b7, 2e75d97 |
 | T3 | S3, S7, S8, S12(1,2,3,5,6,7,8) | workers mxrufrz4/mxruugui: adapters, engine, undo | done | 2e75d97 |
-| T4 | S2, S3, S10 | frontend done by worker mxrufrz5 (Playwright vs mock, tsc strict); src-tauri wiring pending core | partial | 1697df7 |
-| T5 | S7, S8, S11 | workers mxruzneg/mxrv1e6h: native OpenCode/Codex/Gemini; 60 non-snapshot tests green; commit after T6 (shared engine.rs) | verified | |
-| T6 | S5, S8, S12(9–12) | inline: snapshots create/diff/restore/delete | todo | |
-| T7 | S4, S10, S12(4) | inline: returned-skills warning, `.deb` + AppImage | todo | |
+| T4 | S2, S3, S10 | frontend (Playwright vs mock) + Tauri shell; real run on sandbox (L9) | done | 1697df7, 44a51b8 |
+| T5 | S7, S8, S11 | workers mxruzneg/mxrv1e6h: native OpenCode/Codex/Gemini; 60 non-snapshot tests green; commit after T6 (shared engine.rs) | done | 4141220 |
+| T6 | S5, S8, S12(9–12) | worker mxruzwe9; docs/snapshots.md | done | 4141220 |
+| T7 | S4, S10, S12(4) | returned warning in core (tests/returned.rs) + UI banner; `npx tauri build` → .deb 4 MB + AppImage 81 MB, .desktop/icons checked | done | 44a51b8, 178d4b4 |
 
 ## Log
 
