@@ -168,14 +168,14 @@ Regla general: usar el mecanismo propio del harness si se ha comprobado que func
 |---|---|---|---|
 | Gentle Shell | `~/.gentle-shell/agent/skills` | Entrada `-ruta` en `skills` de `settings.json` | **Comprobado** el 17-12-2026 |
 | Gentle Shell, de serie | Paquete `gentle-pi` | Ninguno: se muestran con candado | **Comprobado** que no se puede |
-| Pi | `~/.pi/agent/skills` | Igual que Gentle Shell | Documentado; falta probarlo |
-| Claude Code | `~/.claude/skills` | `skillOverrides: "off"` o mover la carpeta | Hay informes contradictorios; falta probarlo |
-| Claude Code, plugins | Caché de plugins | `claude plugin disable`, solo el plugin entero | El comando existe; falta probarlo |
-| OpenCode | `~/.config/opencode/skills` | Permiso `skill` en `deny` | Documentado; el formato cambia entre la v1 y la v2 |
-| Codex | `~/.codex/skills` | `[[skills.config]]` con `enabled = false` | Documentado; hay un fallo conocido por el que puede seguir en la lista |
-| Gemini | `~/.gemini/skills` | `gemini skills disable <nombre>` | El comando existe; falta probarlo |
-| Qwen, Copilot, Kiro, Trae | Carpeta propia de cada uno | Mover la carpeta | Falta investigarlo |
-| Windsurf, Antigravity | Carpeta propia de cada uno | Mover la carpeta | Hay carpeta, pero no se encontró el programa en el PATH |
+| Pi | `~/.pi/agent/skills` | Igual que Gentle Shell | **Comprobado** el 17-12-2026 |
+| Claude Code | `~/.claude/skills` | Mover la carpeta | `skillOverrides` existe, pero no se puede comprobar sin sesión: se mueve la carpeta |
+| Claude Code, plugins | Caché de plugins | `claude plugin disable --scope user`, solo el plugin entero | **Comprobado** el 17-12-2026 |
+| OpenCode | `~/.config/opencode/skills` | Entrada `skill` en `deny` en `permissions` (v2) | **Comprobado** en la configuración; falta verlo en una sesión |
+| Codex | `~/.codex/skills` | `[[skills.config]]` con `enabled = false`; `path` apunta al `SKILL.md` | **Comprobado** el 17-12-2026 |
+| Gemini | `~/.gemini/skills` | `skills.disabled` en `~/.gemini/settings.json` | **Comprobado** el 17-12-2026 |
+| Qwen, Copilot, Kiro, Trae | Carpeta propia de cada uno | Mover la carpeta | Sin mecanismo propio comprobado: se mueve la carpeta |
+| Windsurf, Antigravity | Carpeta propia de cada uno | Mover la carpeta | Sin mecanismo propio comprobado: se mueve la carpeta |
 
 ### Carpetas compartidas
 
