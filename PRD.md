@@ -50,6 +50,7 @@ En el equipo de referencia hay 207 skills distintas repartidas en 12 harnesses, 
 | Skills que vuelven tras un sync | Avisar y ofrecer desactivarlas otra vez |
 | Harnesses | Todos los detectados en el equipo |
 | Copias de seguridad | Manuales, con nombre y fecha, y restaurables |
+| Licencia | MIT, con repositorio público |
 | Script `skills-group` | Sustituido y eliminado; no había respaldos que importar |
 
 ## 5. Interfaz
@@ -279,8 +280,7 @@ trait Harness {
 
 ## 15. Preguntas abiertas
 
-1. ¿Qué licencia lleva? El repositorio es público y, mientras no tenga una, nadie más puede reutilizar el código.
-2. ¿Hace falta también la interfaz en inglés?
+1. ¿Hace falta también la interfaz en inglés?
 
 ## 16. Fuentes
 
