@@ -33,6 +33,7 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 | T6 | S5, S8, S12(9–12) | worker mxruzwe9; docs/snapshots.md | done | 4141220 |
 | T7 | S4, S10, S12(4) | returned warning in core (tests/returned.rs) + UI banner; `npx tauri build` → .deb 4 MB + AppImage 81 MB, .desktop/icons checked | done | 44a51b8, 178d4b4 |
 | T8 | S8, S3, S12(2,8) | worker mxrvwtz4: B1 symlinked configs, B2 conflict dialog, review/verify advisories; 110 tests | done | a98d615, 8350bed |
+| T9 | S8, S3 | review advisories round 2 (review-172f94370e29fc2e): R1-001, R4-003, R4-001/R3-003, R3-002, R1-002/R3-001/R4-002, R3-004/R4-004, R3-005 | running | |
 
 ## Log
 
@@ -47,3 +48,4 @@ Each S# is the PRD text verbatim at the cited section (read `PRD.md`; never para
 - L9 (evidence): real app on sandbox (xdotool + screenshots): groups, locks, plugin group, gentle-ai note, disable go-testing (Claude move + OpenCode V2 deny), notice RF-12, Deshacer restored folder; but OpenCode config kept `"permissions": []` → criterion 2 ("configuraciones como estaban") not exact; fix delegated with failure dedupe.
 - L10 (evidence): native review of 430767b approved (lineage review-1dddba030a09d838; 6 advisory findings: legacy `before` dropped on resave, missing-file restore dropped, silent backup loss, coverage gaps). Whole-branch review impossible (lens_context_budget_exceeded). Independent verify (Risk item 1): FAIL — B1 symlinked config replaced by regular file (fsutil atomic_write), B2 RS-03 conflict never asks (silent applied=0). Advisories: A1 cross-device partial copy, A2 check/rename race, A3 full restore replaces symlink target, A4 undo resets toggles of failed reverts; clippy needs ui/dist. Fix delegated as T8.
 - L11 (decision): B2 design accepted (row note + conflict report on click + resolve_conflict Current/Disabled, undoable). A2 (check/rename race) left as known limit.
+- L12 (evidence): T8 slice native review approved (review-172f94370e29fc2e) with 11 advisories; data-safety ones taken as T9.
